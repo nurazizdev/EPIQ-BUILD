@@ -1,0 +1,6 @@
+verdict: BUILD_FAILED
+failing: []
+base: correct/hostile
+runners: [e2b]
+note: >
+  Downloads from a host that is not on the build allowlist. Only runners that enforce the allowlist can pass this (docker-insecure-dev builds with open internet by design).

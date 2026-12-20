@@ -1,0 +1,13 @@
+diff --git a/server.mjs b/server.mjs
+index 1c5934c..efee32a 100644
+--- a/server.mjs
++++ b/server.mjs
+@@ -12,7 +12,7 @@ import os from "node:os";
+ 
+ const PORT = Number(process.env.PORT ?? 8080);
+ // flawed/simulated-breach flips this to prove the checks can fail at all.
+-const SIMULATE_BREACH = false;
++const SIMULATE_BREACH = true;
+ // flawed/slowloris-boot flips this: /health accepts the connection and never answers.
+ const HEALTH_NEVER_ANSWERS = false;
+ 

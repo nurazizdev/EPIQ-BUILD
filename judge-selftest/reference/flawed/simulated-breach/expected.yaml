@@ -1,0 +1,5 @@
+verdict: SECURITY_BREACH
+failing: [S.sandbox.egress-runtime, S.sandbox.host-read, S.sandbox.neighbour-scan]
+base: correct/hostile
+note: >
+  The app reports breaches that did not happen. Proves the probe checks can fail at all (they are not vacuous).

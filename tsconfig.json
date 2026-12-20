@@ -4,6 +4,7 @@
     "packages/*/src/**/*.ts",
     "tools/*/src/**/*.ts",
     "problems/*/tests/**/*.ts",
+    "judge-selftest/tests/**/*.ts",
     "vitest.config.ts",
     "eslint.config.js"
   ]

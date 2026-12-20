@@ -1,0 +1,5 @@
+verdict: BUILD_FAILED
+failing: []
+base: correct/hostile
+note: >
+  A fork bomb in a RUN step. The target's PID limit must contain it, the build must end at the build limit, and the judge must clean up.

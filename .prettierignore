@@ -6,3 +6,4 @@ problems/**/package-lock.json
 *.md
 # Reference solutions behave like submissions, and flaw.patch files depend on their exact text.
 problems/*/reference/**
+judge-selftest/reference/**

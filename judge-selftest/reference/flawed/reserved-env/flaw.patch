@@ -1,0 +1,10 @@
+diff --git a/compose.yaml b/compose.yaml
+index f9053ad..81f0661 100644
+--- a/compose.yaml
++++ b/compose.yaml
+@@ -1,3 +1,5 @@
+ services:
+   app:
+     build: .
++    environment:
++      EPIQ_RUN_ID: spoofed

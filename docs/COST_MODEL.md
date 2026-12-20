@@ -51,6 +51,19 @@ Sandbox sizes: target and tester are 2 vCPU / 4 GiB, which costs **$0.000046/s**
 
 Together these could roughly halve pretest cost.
 
+### 2a. Measured in Phase 1 (docker-insecure-dev), 2026-12-19
+
+Team Wallet, FULL mode, 23 checks. Source: 117 successful runs saved under `.epiq/runs/`, some of them run two at a time on one WSL2 machine (10 GB).
+
+| Phase | p50 | p95 | max |
+|---|---|---|---|
+| Build (`npm ci` inside `docker build`; base images from the local registry mirror) | 9.1 s | 13.2 s | 15.4 s |
+| Boot (postgres healthy, then the app's `/health`) | 5.3 s | 7.9 s | 12.6 s |
+| All checks (functional, security, reliability) | 20.1 s | 23.4 s | 30.0 s |
+| **Total wall time**, including sandbox creation, upload and network lock | **44.5 s** | **51.0 s** | **70.8 s** |
+
+**E2B projection (not yet measured).** Assume both sandboxes live about 2.5 minutes. That allows for cold sandbox starts and pulls through the build allowlist instead of a local mirror. Two sandboxes at 2 vCPU / 4 GiB then cost **about $0.014 per run**. The §2 table assumes ~$0.067 because it includes DAST, load tests and static analysis, which Phase 1 doesn't run yet. The E2B spike (`spikes/e2b`) measures the real cold-start and build times; this section gets replaced with measured E2B numbers once it runs.
+
 ## 3. LLM review (Phase 3)
 
 Assumptions: about 60k input tokens of repo code plus rubric, and about 5k output tokens including thinking. Three samples per submission. The first sample writes the cache and the next two read from it.

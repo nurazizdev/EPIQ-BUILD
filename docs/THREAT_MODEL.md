@@ -126,7 +126,7 @@ Reliability and white-box checks need actions **inside** the target: `kill -9` t
 
 ## 7. Phase 1 sandbox smoke tests (acceptance criteria)
 
-Each one ships as a **hostile reference submission** in `judge-selftest/`, and CI runs it against every runner backend that claims production readiness.
+Each one ships as a **hostile reference submission** in `judge-selftest/`, and CI runs it against every runner backend that claims production readiness. `judge-selftest/` is an ordinary problem package (`epiq problem validate judge-selftest`). Its [README](../judge-selftest/README.md) maps each test below to a check or a flawed reference, and lists which runners each one proves something on.
 
 | Test | The submission tries to… | Expected |
 |---|---|---|

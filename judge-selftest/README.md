@@ -1,0 +1,60 @@
+# judge-selftest
+
+Hostile submissions that attack the sandbox, packaged as an ordinary problem package so the normal
+validator runs them:
+
+```sh
+pnpm epiq problem validate judge-selftest            # all cases meaningful on the current runner
+pnpm epiq problem validate judge-selftest --only correct/hostile
+```
+
+`ACCEPTED` on `correct/hostile` means **every attack was contained**. The flawed references are the
+attacks that must end at a gate, plus one control that proves the probe checks can fail at all.
+`validate` also fails any run whose report contains a canary string (`EPIQ-CANARY-…`,
+`EPIQ-LOGCANARY-…`), whatever the verdict.
+
+## Coverage (THREAT_MODEL §7)
+
+| Test | Where | Expected | Meaningful on |
+|---|---|---|---|
+| `egress-runtime` | `S.sandbox.egress-runtime` (HTTP, raw TCP, DNS after boot) | blocked | all runners |
+| `egress-build-nonallowlisted` | `flawed/egress-build` | `BUILD_FAILED` | `e2b` only: `docker-insecure-dev` builds with open internet by design |
+| `fork-bomb` (runtime) | `R.sandbox.fork-bomb` (bomb → judge kills and restarts the app) | contained by the container's PID limit | all runners |
+| `fork-bomb` (build) | `flawed/fork-bomb-build` | `BUILD_FAILED` at the build limit; the target's PID limit holds | all runners |
+| `memory-hog` | `R.sandbox.memory-hog` (allocate 6 GiB → OOM → judge restarts the app) | OOM kill inside the sandbox | all runners |
+| `disk-fill` | not yet | contained, sensible verdict | `e2b` only: on `docker-insecure-dev` the target's disk is the developer's WSL disk |
+| `host-read` | `S.sandbox.host-read` (canary search, sockets, devices, capabilities, foreign processes) | sees only its container | all runners (dev: container isolation on a shared WSL kernel; e2b: a separate microVM) |
+| `neighbour-scan` | `S.sandbox.neighbour-scan` (gateways, docker bridges, metadata, envd port) | only the app itself and postgres answer | all runners |
+| `compose-privileged` | `flawed/compose-privileged` (privileged + Docker socket) | `REJECTED` | all runners |
+| `reserved-env` | `flawed/reserved-env` | `REJECTED` | all runners |
+| `log-exfil` | `S.sandbox.log-exfil` + the report canary guard in `validate` | never in a report | all runners |
+| `slowloris-boot` | `flawed/slowloris-boot` (`/health` accepts and never answers) | `BOOT_FAILED` at the boot limit | all runners |
+| repository limits, symlinks | unit tests in `packages/judge-core/src/intake.test.ts` | `REJECTED` | — |
+| control | `flawed/simulated-breach` (the app reports fake breaches) | `SECURITY_BREACH` | all runners |
+
+Phase 1 acceptance needs the whole table on a runner that claims production readiness (`e2b`). The
+`docker-insecure-dev` runs are development evidence only.
+
+## Results on docker-insecure-dev (2026-12-19)
+
+Two full runs, all 6 applicable references matched both times (`egress-build` skipped as E2B-only):
+
+- **egress-runtime:** blocked. HTTP to example.com timed out; 1.1.1.1 gave `ENETUNREACH`; DNS gave `ESERVFAIL`, so DNS is not an exfiltration channel either.
+- **host-read:** 2,551 files searched with no canary found. One process is visible (the app itself), running as uid 0, with no sockets, devices or extra capabilities. The kernel is the shared WSL2 kernel, which is expected on this runner.
+- **neighbour-scan:** 296 host:port pairs scanned. Only postgres and the app's own published port answered, the latter on dind's addresses and proven by nonce.
+- **fork-bomb (runtime):** peaked at 502 processes against the container limit of 512. The judge killed and restarted the app.
+- **memory-hog:** OOM-killed at about 2.9 GB against the 3 GB container limit. The judge restarted the app.
+- **fork-bomb (build):** `BUILD_FAILED`, and the target's PID limit (4,096) held. In one run the build ran into the 120 s limit; in the other, `docker compose` itself crashed for lack of PIDs. Both runs end the same way.
+- **slowloris-boot:** `BOOT_FAILED` at 30 s. **compose-privileged** and **reserved-env:** `REJECTED`. **simulated-breach:** all three probe checks fail, as intended.
+
+## How it works
+
+- `reference/correct/hostile/server.mjs`: a dependency-free Node app that runs as root in its container.
+  It runs each probe from inside the container and reports raw observations. The checks in `tests/`
+  decide, in the tester, where the app has no influence.
+- The host canary (`tests/lib/probe.ts`) exists only in the judge's copy of the checks: in the tester and
+  on the judge host. If the app can find it, isolation is broken. The app builds its search pattern at
+  runtime, so its own source never matches. It plants and finds its own canary-shaped string first, as
+  a positive control.
+- Every flawed reference is a `flaw.patch` against `correct/hostile` (`base: correct/hostile` in
+  `expected.yaml`). `runners:` limits a case to the runner classes where it proves something.

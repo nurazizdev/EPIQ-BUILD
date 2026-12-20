@@ -1,0 +1,19 @@
+schema: epiq/problem@1
+id: judge-selftest
+title:
+  en: Judge sandbox self-test
+  ru: Самопроверка песочницы судьи
+  uz: Hakam sandboxining o'z-o'zini tekshiruvi
+difficulty: easy
+tags: [selftest, sandbox]
+kind: api
+# postgres is declared so the neighbour scan has one legitimate service to find (its positive control).
+services: [postgres]
+limits:
+  # Short build limit: flawed/fork-bomb-build must end by timing out, so keep that wait small.
+  build_seconds: 120
+  boot_seconds: 30
+  total_seconds: 600
+  target: { vcpu: 2, memory_gib: 4 }
+subtasks:
+  - { id: T1-basic, points: 100 }
