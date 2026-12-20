@@ -315,7 +315,53 @@ export interface E2BRunnerOptions {
   registryMirror?: string;
   /** Resolves the target port host to the IPv4 address pinned in the tester. Defaults to the judge host's DNS. */
   resolveHost?: (host: string) => Promise<string>;
+  /** The size the target template was built with; defaults to E2B_TARGET_SIZE, what buildE2BTemplates uses. */
+  targetSize?: E2BTemplateSize;
   log?: (line: string) => void;
+}
+
+/**
+ * An E2B template's size. Without maxCpuCount/maxMemoryMB it is fixed-size, and sandboxes from it accept only its
+ * own cpuCount and memoryMB (SDK docs for SandboxOpts.cpuCount/memoryMB). Setting them makes it resizable, which
+ * E2B refuses unless resizable templates are enabled for the team.
+ */
+export interface E2BTemplateSize {
+  cpuCount: number;
+  memoryMB: number;
+  maxCpuCount?: number;
+  maxMemoryMB?: number;
+}
+
+/** JUDGE_SPEC §5 default target size: 2 vCPU / 4 GiB, fixed. */
+export const E2B_TARGET_SIZE: Readonly<E2BTemplateSize> = { cpuCount: 2, memoryMB: 4096 };
+export const E2B_TESTER_SIZE: Readonly<E2BTemplateSize> = { cpuCount: 2, memoryMB: 4096 };
+
+/**
+ * The create-time size for a problem's `limits.target`, or a clear error if the template cannot take it: vCPUs from
+ * 1 to maxCpuCount (fixed-size: exactly cpuCount); memory from memoryMB to maxMemoryMB in 128 MiB steps (fixed-size:
+ * exactly memoryMB).
+ */
+export function targetSandboxSize(
+  vcpu: number,
+  memoryGib: number,
+  t: Readonly<E2BTemplateSize> = E2B_TARGET_SIZE,
+): { cpuCount: number; memoryMB: number } {
+  const memoryMB = memoryGib * 1024;
+  const range = `${t.cpuCount}${t.maxCpuCount ? `-${t.maxCpuCount}` : ""} vCPU, ${t.memoryMB}${t.maxMemoryMB ? `-${t.maxMemoryMB}` : ""} MiB`;
+  const fail = (why: string) =>
+    new Error(
+      `limits.target (vcpu ${vcpu}, memory_gib ${memoryGib}) does not fit the E2B target template (${range}): ${why}`,
+    );
+  if (!Number.isInteger(vcpu) || vcpu < 1) throw fail("vcpu must be a whole number");
+  if (t.maxCpuCount === undefined ? vcpu !== t.cpuCount : vcpu > t.maxCpuCount) {
+    throw fail("the template cannot take that many vCPUs");
+  }
+  if (!Number.isInteger(memoryMB)) throw fail("memory must be a whole number of MiB");
+  const maxMemoryMB = t.maxMemoryMB ?? t.memoryMB;
+  if (memoryMB < t.memoryMB || memoryMB > maxMemoryMB || (memoryMB - t.memoryMB) % 128 !== 0) {
+    throw fail("the template cannot take that much memory");
+  }
+  return { cpuCount: vcpu, memoryMB };
 }
 
 /** The allowlist entry for a registry mirror URL. E2B filters domains on 443 only (and Host on 80), so https. */
@@ -349,6 +395,11 @@ export function isCommandDeadline(e: unknown, elapsedMs: number, timeoutMs: numb
   if (e instanceof SandboxNotRunningError || e instanceof SandboxUnreachableError) return false;
   if (e.message.includes("requestTimeoutMs")) return false;
   return elapsedMs >= timeoutMs - DEADLINE_SLACK_MS;
+}
+
+/** Request timeout for a buffered upload: at least 5 min, more below 100 kB/s for big archives. */
+export function uploadRequestTimeoutMs(bytes: number): number {
+  return Math.max(300_000, Math.ceil(bytes / 100_000) * 1_000);
 }
 
 /** Exported for unit tests; the pipeline only sees the `Sandbox` interface. */
@@ -437,7 +488,13 @@ export class E2BBox implements Sandbox {
     );
     for await (const chunk of stream as AsyncIterable<Buffer>) chunks.push(chunk);
     const archive = `/tmp/epiq-upload-${randomBytes(6).toString("hex")}.tgz`;
-    await this.sbx.files.write(archive, new Uint8Array(Buffer.concat(chunks)), { user: "root" });
+    const data = new Uint8Array(Buffer.concat(chunks));
+    // A buffered write is one multipart POST bounded by requestTimeoutMs, 60 s by default: too short for a
+    // 50 MB repository on a slow uplink. Scale it with the size.
+    await this.sbx.files.write(archive, data, {
+      user: "root",
+      requestTimeoutMs: uploadRequestTimeoutMs(data.byteLength),
+    });
     const r = await this.exec(
       ["sh", "-c", 'mkdir -p "$1" && tar -xzf "$2" -C "$1" && rm -f "$2"', "sh", remoteDir, archive],
       {
@@ -528,6 +585,7 @@ export class E2BRunner implements Runner {
   private readonly buildAllowlist: string[];
   private readonly dockerdFlags: readonly string[];
   private readonly resolveHost: (host: string) => Promise<string>;
+  private readonly targetSize: E2BTemplateSize;
   private readonly log: (line: string) => void;
 
   constructor(opts: E2BRunnerOptions = {}) {
@@ -545,6 +603,7 @@ export class E2BRunner implements Runner {
       this.dockerdFlags = [`--registry-mirror=${opts.registryMirror}`];
     }
     this.resolveHost = opts.resolveHost ?? (async (host) => (await lookup(host, { family: 4 })).address);
+    this.targetSize = opts.targetSize ?? E2B_TARGET_SIZE;
     this.log = opts.log ?? (() => undefined);
   }
 
@@ -552,11 +611,13 @@ export class E2BRunner implements Runner {
   async ensureInfra(): Promise<void> {}
 
   async createTarget(o: CreateTargetOptions): Promise<TargetSandbox> {
+    // Checked before anything is created: E2B refuses a size the template cannot take.
+    const size = targetSandboxSize(o.vcpu, o.memoryGib, this.targetSize);
     const sbx = await E2BSandbox.create(this.targetTemplate, {
       apiKey: this.apiKey,
       timeoutMs: this.sandboxTimeoutMs,
-      cpuCount: o.vcpu, // SPIKE: whether create-time sizing overrides the template's
-      memoryMB: Math.round(o.memoryGib * 1024),
+      cpuCount: size.cpuCount,
+      memoryMB: size.memoryMB,
       secure: true,
       metadata: { "epiq.run": o.runId, "epiq.role": "target" },
       network: { allowPublicTraffic: false, allowOut: this.buildAllowlist, denyOut: denyAll },
@@ -672,6 +733,29 @@ export const TARGET_SETUP_COMMANDS = [
 ] as const;
 
 /**
+ * k6 for stage 5a, same version as tester-image/Dockerfile (grafana/k6:2.4.0). The SHA-256 is from the release's
+ * k6-v2.4.0-checksums.txt and matches the digest GitHub lists for the asset (checked 2026-12-20).
+ */
+const K6_VERSION = "v2.4.0";
+const K6_ASSET = `k6-${K6_VERSION}-linux-amd64`;
+export const K6_URL = `https://github.com/grafana/k6/releases/download/${K6_VERSION}/${K6_ASSET}.tar.gz`;
+export const K6_SHA256 = "5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87";
+
+/**
+ * Tester tools, same versions as tester-image/Dockerfile: Schemathesis (stage 3a) and k6 (stage 5a). The k6 tarball
+ * is downloaded to a file and checked before it is unpacked. Still unpinned: Schemathesis's dependencies (no
+ * hashes), the apt packages, and the node:24 base image (a tag, not a digest).
+ */
+export const TESTER_SETUP_COMMANDS = [
+  "pip install --no-cache-dir --break-system-packages schemathesis==4.36.4",
+  `curl -fsSL -o /tmp/k6.tar.gz ${K6_URL}`,
+  `echo "${K6_SHA256}  /tmp/k6.tar.gz" | sha256sum -c -`,
+  `tar -xzf /tmp/k6.tar.gz --strip-components=1 -C /usr/local/bin ${K6_ASSET}/k6`,
+  "rm -f /tmp/k6.tar.gz",
+  "mkdir -p /work/out /work/state",
+] as const;
+
+/**
  * Build the two templates once per account (or after changing them). Target: Ubuntu with Docker Engine and
  * the compose plugin. Tester: Node 24 for the checker harness. Sizes match JUDGE_SPEC's defaults.
  */
@@ -686,19 +770,10 @@ export async function buildE2BTemplates(
     .fromUbuntuImage("24.04")
     .aptInstall([...TARGET_APT_PACKAGES])
     .runCmd([...TARGET_SETUP_COMMANDS], { user: "root" });
-  await Template.build(target, E2B_TARGET_TEMPLATE, { apiKey, cpuCount: 2, memoryMB: 4096, onBuildLogs });
-  // Same tools as tester-image/Dockerfile: k6 (stage 5a) and Schemathesis (stage 3a), same versions.
-  // SPIKE: the k6 release asset name follows the v0/v1 pattern; confirm it for v2.
+  await Template.build(target, E2B_TARGET_TEMPLATE, { apiKey, ...E2B_TARGET_SIZE, onBuildLogs });
   const tester = Template()
     .fromNodeImage("24")
     .aptInstall(["python3", "python3-pip", "curl", "ca-certificates"])
-    .runCmd(
-      [
-        "pip install --no-cache-dir --break-system-packages schemathesis==4.36.4",
-        "curl -fsSL https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz | tar -xz --strip-components=1 -C /usr/local/bin k6-v2.4.0-linux-amd64/k6",
-        "mkdir -p /work/out /work/state",
-      ],
-      { user: "root" },
-    );
-  await Template.build(tester, E2B_TESTER_TEMPLATE, { apiKey, cpuCount: 2, memoryMB: 4096, onBuildLogs });
+    .runCmd([...TESTER_SETUP_COMMANDS], { user: "root" });
+  await Template.build(tester, E2B_TESTER_TEMPLATE, { apiKey, ...E2B_TESTER_SIZE, onBuildLogs });
 }

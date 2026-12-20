@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { TargetSandbox } from "@epiq/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -22,10 +25,15 @@ import {
   TARGET_FIREWALL,
   TARGET_SETUP_COMMANDS,
   TESTER_EGRESS_PROBES,
+  TESTER_SETUP_COMMANDS,
+  K6_SHA256,
+  K6_URL,
   dockerdStartScript,
   isCommandDeadline,
   registryMirrorHost,
   runEgressProbes,
+  targetSandboxSize,
+  uploadRequestTimeoutMs,
 } from "./e2b.ts";
 
 type RunOpts = {
@@ -418,5 +426,57 @@ describe("tester egress is exactly the target host (F03)", () => {
     const r = new E2BRunner({ apiKey: "k", resolveHost: async () => "2001:db8::1" });
     await expect(r.createTester({ runId: "r", target })).rejects.toThrow(/not an IPv4 address/);
     expect(create).not.toHaveBeenCalled();
+  });
+});
+
+describe("template size, uploads and template supply chain (F04, F09, G6)", () => {
+  it("accepts only sizes the template can take", () => {
+    expect(targetSandboxSize(2, 4)).toEqual({ cpuCount: 2, memoryMB: 4096 });
+    expect(() => targetSandboxSize(1, 2)).toThrow(
+      /does not fit the E2B target template \(2 vCPU, 4096 MiB\)/,
+    );
+    expect(() => targetSandboxSize(4, 8)).toThrow(/vCPUs/);
+    expect(() => targetSandboxSize(1.5, 4)).toThrow(/whole number/);
+    const resizable = { cpuCount: 1, memoryMB: 1024, maxCpuCount: 8, maxMemoryMB: 16384 };
+    expect(targetSandboxSize(4, 8, resizable)).toEqual({ cpuCount: 4, memoryMB: 8192 });
+    expect(() => targetSandboxSize(16, 8, resizable)).toThrow(/vCPUs/);
+    expect(() => targetSandboxSize(2, 1.01, resizable)).toThrow(/MiB/);
+    expect(() => targetSandboxSize(2, 0.5, resizable)).toThrow(/memory/);
+  });
+
+  it("createTarget refuses an unsupported size before creating a sandbox", async () => {
+    const create = vi.spyOn(E2BSandbox, "create");
+    await expect(
+      new E2BRunner({ apiKey: "k" }).createTarget({ runId: "r", vcpu: 1, memoryGib: 2 }),
+    ).rejects.toThrow(/does not fit/);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("uploadDir gives the file write a request timeout for large transfers", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "epiq-e2b-test-"));
+    try {
+      writeFileSync(join(dir, "a.txt"), "hello");
+      const f = fakeSandbox();
+      await new E2BBox(f.asSdk).uploadDir(dir, "/work/sub");
+      const opts = f.writes[0]?.opts as { requestTimeoutMs?: number };
+      expect(opts.requestTimeoutMs).toBeGreaterThanOrEqual(300_000);
+      expect(uploadRequestTimeoutMs(50 * 1024 * 1024)).toBeGreaterThan(500_000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks the k6 tarball against its pinned SHA-256 before unpacking it", () => {
+    const steps = TESTER_SETUP_COMMANDS.join("\n");
+    expect(K6_SHA256).toMatch(/^[a-f0-9]{64}$/);
+    expect(K6_URL).toBe(
+      "https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz",
+    );
+    expect(steps).toContain(`echo "${K6_SHA256}  /tmp/k6.tar.gz" | sha256sum -c -`);
+    expect(steps).not.toMatch(/curl[^\n]*\|\s*tar/);
+    const check = TESTER_SETUP_COMMANDS.findIndex((c) => c.includes("sha256sum"));
+    const unpack = TESTER_SETUP_COMMANDS.findIndex((c) => c.startsWith("tar "));
+    expect(check).toBeGreaterThan(-1);
+    expect(unpack).toBeGreaterThan(check);
   });
 });
