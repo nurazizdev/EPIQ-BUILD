@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export type Outcome = "PASS" | "FAIL" | "INCONCLUSIVE" | "ERROR" | "SKIPPED";
 export type Severity = "critical" | "high" | "medium" | "low";
@@ -209,6 +210,12 @@ export function createContext(opts: {
   /** Sent with every request (runner-specific, e.g. sandbox traffic tokens). Not recorded as evidence. */
   headers?: Record<string, string>;
   slo?: Slo | null;
+  /**
+   * Cancels the check (the harness aborts it when the phase cap expires). In-flight requests are aborted
+   * and ctx.request, ctx.sleep, ctx.parallel and ctx.state.save reject with an error named "AbortError",
+   * so a timed-out check stops sending traffic and writing state while the next check runs.
+   */
+  signal?: AbortSignal;
 }): {
   ctx: Ctx;
   evidence: EvidenceEntry[];
@@ -217,8 +224,16 @@ export function createContext(opts: {
   let counter = 0;
   const judged = opts.stage === "security" || opts.stage === "reliability";
   const statePath = join(opts.stateDir, `${opts.checkId}.json`);
+  const signal = opts.signal;
+  // Always name it "AbortError", whatever reason the harness aborted with.
+  const aborted = (): Error =>
+    new DOMException(`check ${opts.checkId} was cancelled: ${String(signal?.reason)}`, "AbortError");
+  const throwIfAborted = (): void => {
+    if (signal?.aborted) throw aborted();
+  };
 
   const request: Ctx["request"] = async (method, path, o = {}) => {
+    throwIfAborted();
     const headers: Record<string, string> = { ...(opts.headers ?? {}), ...(o.headers ?? {}) };
     let body: string | undefined = o.body;
     if (o.json !== undefined) {
@@ -226,6 +241,7 @@ export function createContext(opts: {
       headers["content-type"] ??= "application/json";
     }
     if (o.token) headers["authorization"] = `Bearer ${o.token}`;
+    const timeout = AbortSignal.timeout(o.timeoutMs ?? 10_000);
     const started = performance.now();
     let status = 0;
     let text = "";
@@ -240,13 +256,16 @@ export function createContext(opts: {
         method,
         headers,
         ...(body !== undefined ? { body } : {}),
-        signal: AbortSignal.timeout(o.timeoutMs ?? 10_000),
+        // The same signal errors the body stream, so it also bounds readCapped below.
+        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
         redirect: "manual",
       });
       status = res.status;
       res.headers.forEach((v, k) => (respHeaders[k] = v));
       ({ text, oversized } = await readCapped(res, cap));
     } catch (e) {
+      // Cancelled by the judge, not a network problem: reject, and record nothing.
+      if (signal?.aborted) throw aborted();
       text = `network error: ${(e as Error).message}`;
     }
     const ms = Math.round(performance.now() - started);
@@ -284,16 +303,32 @@ export function createContext(opts: {
     post: (path, json, o) => request("POST", path, { ...(o ?? {}), ...(json !== undefined ? { json } : {}) }),
     rand: (prefix) => `${prefix}_${(counter++).toString(36)}${randomUUID().replace(/-/g, "").slice(0, 8)}`,
     parallel: async (n, task) => {
+      throwIfAborted();
       // Barrier: create all promises first so requests leave as close together as possible.
       let release!: () => void;
       const gate = new Promise<void>((r) => (release = r));
-      const tasks = Array.from({ length: n }, (_, i) => gate.then(() => task(i)));
+      const tasks = Array.from({ length: n }, (_, i) =>
+        gate.then(() => {
+          throwIfAborted();
+          return task(i);
+        }),
+      );
       release();
       return Promise.all(tasks);
     },
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    sleep: async (ms) => {
+      throwIfAborted();
+      try {
+        // timers/promises removes its abort listener when the delay ends, so loops do not pile them up.
+        await delay(ms, undefined, signal ? { signal } : {});
+      } catch (e) {
+        if (signal?.aborted) throw aborted();
+        throw e;
+      }
+    },
     state: {
       save: (value) => {
+        throwIfAborted();
         mkdirSync(opts.stateDir, { recursive: true });
         writeFileSync(statePath, JSON.stringify(value));
       },

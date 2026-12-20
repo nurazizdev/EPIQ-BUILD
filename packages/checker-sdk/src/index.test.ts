@@ -260,3 +260,122 @@ describe("evidence stays small", () => {
     expect(small.evidence).toEqual({ status: 500, body: "oops" });
   });
 });
+
+describe("cancellation (G8)", () => {
+  const isAbortError = (e: unknown) => e instanceof Error && e.name === "AbortError";
+
+  it("an abort while waiting for headers rejects promptly and aborts the fetch", async () => {
+    const ac = new AbortController();
+    const { ctx, evidence } = context({ signal: ac.signal });
+    const pending = ctx.get("/no-headers", { timeoutMs: 30_000 });
+    setTimeout(() => ac.abort(new Error("phase timed out after 120000 ms")), 100);
+    const started = Date.now();
+    const err = await pending.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(isAbortError(err)).toBe(true);
+    expect((err as Error).message).toMatch(/phase timed out/);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    // The connection really went away, so the app stops seeing traffic from this check.
+    await closed.get("/no-headers");
+    expect(evidence).toHaveLength(0);
+  });
+
+  it("an abort while the body is streaming rejects promptly", async () => {
+    const ac = new AbortController();
+    const { ctx } = context({ signal: ac.signal });
+    const pending = ctx.get("/dribble", { timeoutMs: 30_000 });
+    setTimeout(() => ac.abort(), 200);
+    const started = Date.now();
+    await expect(pending).rejects.toSatisfy(isAbortError);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    await closed.get("/dribble");
+  });
+
+  it("requests after an abort reject without touching the network", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const { ctx, evidence } = context({ signal: ac.signal });
+    await expect(ctx.get("/text")).rejects.toSatisfy(isAbortError);
+    expect(evidence).toHaveLength(0);
+  });
+
+  it("an abort during sleep rejects it", async () => {
+    const ac = new AbortController();
+    const { ctx } = context({ signal: ac.signal });
+    const started = Date.now();
+    setTimeout(() => ac.abort(new Error("cap")), 50);
+    await expect(ctx.sleep(30_000)).rejects.toSatisfy(isAbortError);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    await expect(ctx.sleep(1)).rejects.toSatisfy(isAbortError);
+  });
+
+  it("sleep still waits when not aborted, without piling up abort listeners", async () => {
+    const ac = new AbortController();
+    const { ctx } = context({ signal: ac.signal });
+    const warnings: Error[] = [];
+    const onWarning = (w: Error) => warnings.push(w);
+    process.on("warning", onWarning);
+    try {
+      const started = Date.now();
+      for (let i = 0; i < 20; i++) await ctx.sleep(1);
+      await ctx.sleep(50);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(45);
+    } finally {
+      process.off("warning", onWarning);
+    }
+    expect(warnings.filter((w) => w.name === "MaxListenersExceededWarning")).toHaveLength(0);
+  });
+
+  it("parallel starts nothing once aborted", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const { ctx } = context({ signal: ac.signal });
+    let started = 0;
+    await expect(
+      ctx.parallel(5, async () => {
+        started++;
+      }),
+    ).rejects.toSatisfy(isAbortError);
+    expect(started).toBe(0);
+  });
+
+  it("parallel stops starting tasks after an abort during the burst", async () => {
+    const ac = new AbortController();
+    const { ctx } = context({ signal: ac.signal });
+    const startedIds: number[] = [];
+    await expect(
+      ctx.parallel(5, async (i) => {
+        startedIds.push(i);
+        if (i === 1) ac.abort();
+      }),
+    ).rejects.toSatisfy(isAbortError);
+    expect(startedIds).toEqual([0, 1]);
+  });
+
+  it("parallel works normally without an abort", async () => {
+    const ac = new AbortController();
+    const { ctx } = context({ signal: ac.signal });
+    const rs = await ctx.parallel(4, () => ctx.get("/json"));
+    expect(rs.map((r) => r.status)).toEqual([200, 200, 200, 200]);
+  });
+
+  it("state.save refuses to write after an abort", () => {
+    const ac = new AbortController();
+    const { ctx } = context({ signal: ac.signal });
+    ctx.state.save({ a: 1 });
+    expect(ctx.state.load()).toEqual({ a: 1 });
+    ac.abort();
+    expect(() => ctx.state.save({ a: 2 })).toThrow(expect.objectContaining({ name: "AbortError" }));
+    expect(ctx.state.load()).toEqual({ a: 1 });
+  });
+
+  it("a per-request timeout without an abort still resolves with status 0", async () => {
+    const ac = new AbortController();
+    const { ctx } = context({ signal: ac.signal });
+    const r = await ctx.get("/no-headers", { timeoutMs: 200 });
+    expect(r.status).toBe(0);
+    expect(r.text).toMatch(/timeout/i);
+  });
+});
