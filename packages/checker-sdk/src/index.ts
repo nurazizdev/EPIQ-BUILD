@@ -98,6 +98,12 @@ export interface Ctx {
   /** This check's SLO, or null when the package has no calibration for this runner class. */
   readonly slo: Slo | null;
   /**
+   * Aborts when the judge cancels this check (its phase cap expired). ctx.request, ctx.sleep and ctx.parallel
+   * honour it on their own. Checks that start an external tool (k6, Schemathesis) must pass it on, e.g.
+   * spawn(cmd, args, { signal: ctx.signal }), so the tool stops sending traffic when the check is cancelled.
+   */
+  readonly signal: AbortSignal;
+  /**
    * HTTP request against the target; records evidence. Network errors/timeouts resolve with status 0.
    * When the judge cancels the check (its phase cap expired), the request is aborted and the promise
    * rejects with an error named "AbortError"; so do ctx.sleep and ctx.parallel.
@@ -231,8 +237,18 @@ export function createContext(opts: {
   const throwIfAborted = (): void => {
     if (signal?.aborted) throw aborted();
   };
+  /**
+   * After an abort, a check may still hold promises it has not awaited yet (e.g. a second request started
+   * before awaiting the first). Their AbortError would be an unhandled rejection, which kills the harness
+   * process and with it the whole batch. Mark every promise handed out as handled; callers still see the
+   * rejection when they await it.
+   */
+  const handled = <T>(p: Promise<T>): Promise<T> => {
+    p.catch(() => {});
+    return p;
+  };
 
-  const request: Ctx["request"] = async (method, path, o = {}) => {
+  const sendRequest: Ctx["request"] = async (method, path, o = {}) => {
     throwIfAborted();
     const headers: Record<string, string> = { ...(opts.headers ?? {}), ...(o.headers ?? {}) };
     let body: string | undefined = o.body;
@@ -291,6 +307,7 @@ export function createContext(opts: {
     if (evidence.length > MAX_EVIDENCE_ENTRIES) evidence.shift();
     return { status, ok: status >= 200 && status < 300, headers: respHeaders, json, text, ms, oversized };
   };
+  const request: Ctx["request"] = (method, path, o) => handled(sendRequest(method, path, o));
 
   const ctx: Ctx = {
     baseUrl: opts.baseUrl,
@@ -298,34 +315,42 @@ export function createContext(opts: {
     seed: opts.seed,
     headers: Object.freeze({ ...(opts.headers ?? {}) }),
     slo: opts.slo ?? null,
+    // Without a judge signal, one that never aborts, so checks can always pass ctx.signal on.
+    signal: signal ?? new AbortController().signal,
     request,
     get: (path, o) => request("GET", path, o),
     post: (path, json, o) => request("POST", path, { ...(o ?? {}), ...(json !== undefined ? { json } : {}) }),
     rand: (prefix) => `${prefix}_${(counter++).toString(36)}${randomUUID().replace(/-/g, "").slice(0, 8)}`,
-    parallel: async (n, task) => {
-      throwIfAborted();
-      // Barrier: create all promises first so requests leave as close together as possible.
-      let release!: () => void;
-      const gate = new Promise<void>((r) => (release = r));
-      const tasks = Array.from({ length: n }, (_, i) =>
-        gate.then(() => {
+    parallel: (n, task) =>
+      handled(
+        (async () => {
           throwIfAborted();
-          return task(i);
-        }),
-      );
-      release();
-      return Promise.all(tasks);
-    },
-    sleep: async (ms) => {
-      throwIfAborted();
-      try {
-        // timers/promises removes its abort listener when the delay ends, so loops do not pile them up.
-        await delay(ms, undefined, signal ? { signal } : {});
-      } catch (e) {
-        if (signal?.aborted) throw aborted();
-        throw e;
-      }
-    },
+          // Barrier: create all promises first so requests leave as close together as possible.
+          let release!: () => void;
+          const gate = new Promise<void>((r) => (release = r));
+          const tasks = Array.from({ length: n }, (_, i) =>
+            gate.then(() => {
+              throwIfAborted();
+              return task(i);
+            }),
+          );
+          release();
+          return Promise.all(tasks);
+        })(),
+      ),
+    sleep: (ms) =>
+      handled(
+        (async () => {
+          throwIfAborted();
+          try {
+            // timers/promises removes its abort listener when the delay ends, so loops do not pile them up.
+            await delay(ms, undefined, signal ? { signal } : {});
+          } catch (e) {
+            if (signal?.aborted) throw aborted();
+            throw e;
+          }
+        })(),
+      ),
     state: {
       save: (value) => {
         throwIfAborted();

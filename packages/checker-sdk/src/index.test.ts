@@ -379,3 +379,35 @@ describe("cancellation (G8)", () => {
     expect(r.text).toMatch(/timeout/i);
   });
 });
+
+describe("cancellation never crashes the harness", () => {
+  it("a request the check has not awaited yet does not become an unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => unhandled.push(e);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const ac = new AbortController();
+      const { ctx } = context({ signal: ac.signal });
+      // A check that starts two requests and awaits them one at a time.
+      const first = ctx.get("/no-headers", { timeoutMs: 30_000 });
+      void ctx.get("/no-headers", { timeoutMs: 30_000 });
+      void ctx.sleep(30_000);
+      void ctx.parallel(2, () => ctx.get("/no-headers", { timeoutMs: 30_000 }));
+      setTimeout(() => ac.abort(), 50);
+      await expect(first).rejects.toSatisfy((e: unknown) => e instanceof Error && e.name === "AbortError");
+      // Give Node a few turns to report unhandled rejections.
+      await new Promise((r) => setTimeout(r, 100));
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
+  it("ctx.signal is the judge's signal, or one that never aborts", () => {
+    const ac = new AbortController();
+    expect(context({ signal: ac.signal }).ctx.signal).toBe(ac.signal);
+    const fallback = context().ctx.signal;
+    expect(fallback).toBeInstanceOf(AbortSignal);
+    expect(fallback.aborted).toBe(false);
+  });
+});
