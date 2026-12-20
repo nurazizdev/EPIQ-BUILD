@@ -13,6 +13,15 @@ import {
   tail,
   type ToolEnd,
 } from "../../../problems/team-wallet/tests/lib/tools.ts";
+import {
+  DROPPED,
+  DURATION,
+  FAILED,
+  LOGIN_DURATION,
+  REQS,
+  judgeLoad,
+  type K6Summary,
+} from "../../../problems/team-wallet/tests/performance/summary.ts";
 
 /** A clean 4.36.4 report (shape from schemathesis/cli/json_report.py). */
 function report(over: Partial<SchemathesisReport> = {}): SchemathesisReport {
@@ -214,5 +223,92 @@ describe("tool runner (F20)", () => {
   it("scrub and tail", () => {
     expect(scrub("token abc and abc", ["abc", ""])).toBe("token [Filtered] and [Filtered]");
     expect(tail("a\n\nb\nc\nd\n", 2)).toBe("c | d");
+  });
+});
+
+describe("judgeLoad (C3, C6, F20)", () => {
+  const slo = { p95Ms: 200, maxErrorRate: 0.01, basis: "test" };
+  /** A k6 summary as mixed.k6.js writes it. `rate` is k6's whole-run rate, deliberately off. */
+  function summary(o: { requests: number; failedRate?: number; dropped?: number; p95?: number }): K6Summary {
+    return {
+      metrics: {
+        [DURATION]: { values: { "p(95)": o.p95 ?? 40, med: 10 } },
+        [LOGIN_DURATION]: { values: { "p(95)": 90 } },
+        [FAILED]: { values: { rate: o.failedRate ?? 0 } },
+        [REQS]: { values: { count: o.requests, rate: o.requests / 22.6 } },
+        ...(o.dropped ? { [DROPPED]: { values: { count: o.dropped } } } : {}),
+      },
+    };
+  }
+  const judgeK6 = (end: ToolEnd, s: K6Summary | null, withSlo = true) =>
+    judgeLoad({
+      end,
+      summary: s,
+      stderrTail: "setup: register returned HTTP 500: oops",
+      rate: 100,
+      durationS: 20,
+      killAfterS: 120,
+      slo: withSlo ? slo : null,
+    });
+
+  it("rps is requests over the 20 s arrival window, not k6's whole-run rate", () => {
+    const d = judgeK6(exited(0), summary({ requests: 2000 }));
+    expect(d.outcome).toBe("PASS");
+    expect(d.metrics?.["rps"]).toBe(100);
+  });
+
+  it("a setup() failure still writes a summary; the exit code and stderr make the message", () => {
+    const d = judgeK6(exited(107), summary({ requests: 0 }));
+    expect(d.outcome).toBe("FAIL");
+    expect(d.message).toMatch(/could not start \(k6 exit 107\)/);
+    expect(d.message).toMatch(/register returned HTTP 500/);
+  });
+
+  it("no summary at all after a failed run is still the app's load test failing", () => {
+    expect(judgeK6(exited(107), null).message).toMatch(/could not run \(k6 exit 107\)/);
+  });
+
+  it("no summary after a clean exit is the judge's", () => {
+    expect(judgeK6(exited(0), null).outcome).toBe("ERROR");
+  });
+
+  it("arrivals cut off at the end count as failed", () => {
+    // 1,950 completed, nothing dropped: 50 arrivals never finished within gracefulStop.
+    const d = judgeK6(exited(0), summary({ requests: 1950 }));
+    expect(d.metrics?.["interrupted"]).toBe(50);
+    expect(d.metrics?.["errorRate"]).toBe(0.025);
+    expect(d.outcome).toBe("FAIL");
+  });
+
+  it("one arrival more than scheduled is not negative interruptions", () => {
+    const d = judgeK6(exited(0), summary({ requests: 2001 }));
+    expect(d.metrics?.["interrupted"]).toBe(0);
+    expect(d.outcome).toBe("PASS");
+  });
+
+  it("dropped arrivals count as failed", () => {
+    const d = judgeK6(exited(0), summary({ requests: 1843, dropped: 157 }));
+    expect(d.metrics?.["errorRate"]).toBe(0.0785);
+    expect(d.outcome).toBe("FAIL");
+  });
+
+  it("p95 over the SLO fails with a ratio", () => {
+    const d = judgeK6(exited(0), summary({ requests: 2000, p95: 300 }));
+    expect(d.outcome).toBe("FAIL");
+    expect(d.metrics?.["sloRatio"]).toBe(1.5);
+  });
+
+  it("no calibration: measured and skipped", () => {
+    expect(judgeK6(exited(0), summary({ requests: 2000 }), false).outcome).toBe("SKIP");
+  });
+
+  it("k6 killed by a signal is inconclusive, not 'could not be started'", () => {
+    const d = judgeK6({ kind: "killed", signal: "SIGKILL" }, null);
+    expect(d.outcome).toBe("INCONCLUSIVE");
+    expect(d.message).toMatch(/k6 was killed by SIGKILL/);
+  });
+
+  it("k6 missing is the judge's", () => {
+    expect(judgeK6({ kind: "not-started", detail: "ENOENT" }, null).outcome).toBe("ERROR");
   });
 });
