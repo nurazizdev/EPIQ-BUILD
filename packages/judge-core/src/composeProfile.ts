@@ -171,6 +171,9 @@ function yamlSyntaxErrors(doc: Document): string[] {
     },
     Pair(_, pair) {
       if (!isScalar(pair.key)) errors.add("compose.yaml mapping keys must be plain scalars (no aliases)");
+      // `1:` and `"1":` are different keys to the yaml package (so not duplicates) but the same key once
+      // converted, and go-yaml may keep either one: only string keys, so duplicate detection is exact.
+      else if (typeof pair.key.value !== "string") errors.add("compose.yaml mapping keys must be strings");
     },
   });
   return [...errors];
@@ -727,6 +730,31 @@ function parseDockerfile(src: string): { instructions: DockerInstruction[]; erro
 }
 
 /**
+ * Source arguments of an ADD instruction (flags and the destination dropped), in exec (JSON) or shell form.
+ * Unparseable arguments yield every word, so nothing is skipped.
+ */
+function addSources(args: string, words: string[] | null): string[] {
+  if (args.trimStart().startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(args);
+      if (Array.isArray(parsed)) return parsed.slice(0, -1).map(String);
+    } catch {
+      // Not JSON: BuildKit falls back to the shell form, and so do we.
+    }
+  }
+  if (words === null) return args.split(ANY_SPACE);
+  let k = 0;
+  while (words[k]?.startsWith("--")) k++;
+  return words.slice(k, -1).map(unquote);
+}
+
+/**
+ * A source BuildKit fetches instead of reading from the context: URLs, scp-style git remotes (`user@host:repo`,
+ * any user) and the `github.com/` shorthand. Local paths have no `:` (intake works on Linux paths).
+ */
+const isRemoteSource = (s: string) => s.includes(":") || s.toLowerCase().startsWith("github.com/");
+
+/**
  * Enforce the base-image allowlist on everything that can pull an image or a frontend: every FROM, every
  * `COPY --from=` / `RUN --mount=…,from=` (which must name an earlier stage), parser directives
  * (`# syntax=` loads an arbitrary BuildKit frontend; `# escape=` changes how lines join), ONBUILD triggers and
@@ -790,7 +818,7 @@ export function checkDockerfileBaseImages(
           const from = /^--from(?:=(.*))?$/is.exec(w);
           if (from) checkStageRef(`${at}: ${keyword.toUpperCase()} --from`, from[1]);
         }
-        if (keyword === "add" && /:\/\/|git@/i.test(args))
+        if (keyword === "add" && (/:\/\/|git@/i.test(args) || addSources(args, words).some(isRemoteSource)))
           errors.push(
             `${at}: ADD from a URL or git repository is not allowed; copy files from the repository`,
           );

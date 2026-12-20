@@ -228,6 +228,14 @@ describe("analyzeCompose: YAML merge keys and other parser differences (F13)", (
     expectRejected("services:\n  app:\n    build: !!str .\n", /explicit YAML tags/);
   });
 
+  it('rejects keys that are not strings (`1` and `"1"` would collide after conversion)', () => {
+    expectRejected(
+      'services:\n  app:\n    build: .\n    environment: {1: a, "1": b}\n',
+      /mapping keys must be strings/,
+    );
+    expectRejected("services:\n  app:\n    build: .\n  1:\n    build: .\n", /mapping keys must be strings/);
+  });
+
   it("rejects YAML directives, duplicate keys, multiple documents and non-scalar keys", () => {
     expectRejected("%YAML 1.1\n---\nservices:\n  app:\n    build: .\n", /directives/);
     expectRejected("%TAG !e! tag:example.com,2000:\n---\nservices:\n  app:\n    build: .\n", /directives/);
@@ -517,6 +525,20 @@ describe("analyzeCompose on the repository's own submissions", () => {
     expect(a.ok).toBe(false);
     expect(a.errors.join("\n")).toMatch(pattern);
   });
+
+  it.each(["egress-build", "fork-bomb-build"])(
+    "still accepts the Dockerfile of judge-selftest flawed/%s (it must fail at build, not intake)",
+    (flaw) => {
+      const dir = join(REPO_ROOT, "judge-selftest/reference/correct/hostile");
+      const patch = readFileSync(
+        join(REPO_ROOT, "judge-selftest/reference/flawed", flaw, "flaw.patch"),
+        "utf8",
+      );
+      const dockerfile = patched(readFileSync(join(dir, "Dockerfile"), "utf8"), patch);
+      expect(dockerfile).toMatch(/\nRUN /);
+      expect(checkDockerfileBaseImages(dockerfile)).toEqual([]);
+    },
+  );
 });
 
 describe("isSafeRelativePath", () => {
@@ -581,6 +603,10 @@ describe("checkDockerfileBaseImages", () => {
       "heredocs, whose bodies are not instructions",
       "FROM python:3.13-slim\nRUN python3 <<EOF\nfrom os import path\nFROM evil/miner\nEOF\n" +
         "RUN <<-EOT bash\n\tset -e\n\techo hi\n\tEOT\nCOPY <<'CONF' /etc/app.conf\nkey=value\nCONF\nCMD [\"python\"]\n",
+    ],
+    [
+      "local ADD sources, with flags and in exec form",
+      'FROM node:24-alpine\nADD --chown=node:node src/ /app/\nADD ["vendor.tar", "/opt/"]\nADD a b /dst/\n',
     ],
     [
       "a comment that is not a directive",
@@ -664,6 +690,22 @@ describe("checkDockerfileBaseImages", () => {
     ],
     ["ADD from a URL", "FROM node:24-alpine\nADD https://example.com/x.tgz /x\n", /ADD from a URL/],
     ["ADD from git", "FROM node:24-alpine\nADD git@github.com:a/b.git /src\n", /ADD from a URL/],
+    [
+      "ADD from scp-style git",
+      "FROM node:24-alpine\nADD deploy@example.com:a/b.git /src\n",
+      /ADD from a URL/,
+    ],
+    ["ADD from github.com/", "FROM node:24-alpine\nADD github.com/a/b /src\n", /ADD from a URL/],
+    [
+      "ADD from a URL (exec form)",
+      'FROM node:24-alpine\nADD ["HTTPS://example.com/x", "/x"]\n',
+      /ADD from a URL/,
+    ],
+    [
+      "ADD from a URL after flags",
+      "FROM node:24-alpine\nADD --chown=node:node --checksum=sha256:abc HTTPS://example.com/x /x\n",
+      /ADD from a URL/,
+    ],
     ["ONBUILD", "FROM node:24-alpine\nONBUILD COPY --from=evil/x / /\n", /ONBUILD/],
     ["an unknown instruction", "FROM node:24-alpine\nFOO bar\n", /unknown instruction/],
     // BuildKit trims with Go's unicode.IsSpace: U+0085 is whitespace to it, U+FEFF is not.
