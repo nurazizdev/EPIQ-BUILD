@@ -163,7 +163,8 @@ async function cmdRun(): Promise<void> {
   const isFinal = values.final !== "0";
   const phaseCapMs = positive(values["phase-cap-ms"]) ?? 120_000;
   const budgetMs = positive(values["budget-ms"]);
-  const batchDeadline = budgetMs === undefined ? Infinity : performance.now() + budgetMs;
+  // performance.now() counts from process start, so node startup and loading the checks use the budget too.
+  const batchDeadline = budgetMs === undefined ? Infinity : budgetMs;
 
   for (const id of ids) {
     const check = checks.get(id);

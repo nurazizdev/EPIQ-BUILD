@@ -297,6 +297,24 @@ describe("computeScore", () => {
     expect(computeScore(checks, problem).functional).toBe(40);
   });
 
+  it("keeps blocking ERRORs at zero credit: a crashed batch never yields full points", () => {
+    // A proven functional FAIL decides the verdict; the whole security batch errored (harness crash).
+    const checks = [
+      check("F.a.one", "functional", "FAIL"),
+      check("F.b.two", "functional", "ERROR", { group: "F2" }),
+      check("S.a.crit", "security", "ERROR"),
+      check("S.b.high", "security", "ERROR", { severity: "high" }),
+    ];
+    const score = computeScore(checks, problem);
+    expect(score.security).toBe(0);
+    expect(score.functional).toBe(0);
+  });
+
+  it("does not charge for a judge-side ERROR in a quality check, even a blocking one", () => {
+    const checks = [...allPass, check("Q.lint.x", "quality", "ERROR")];
+    expect(computeScore(checks, problem).total).toBe(100);
+  });
+
   it("treats SKIPPED the same in subtasks as in buckets", () => {
     const f = (checks: ScoredCheck[]) => computeScore(checks, problem).functional;
     const f1 = (o: Outcome) => check("F.a.one", "functional", o);

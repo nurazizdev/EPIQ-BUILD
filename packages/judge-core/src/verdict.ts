@@ -129,8 +129,11 @@ function verdictForFailure(c: ScoredCheck, mode: SubmissionMode): Verdict | null
 
 /**
  * Points (JUDGE_SPEC §7.3). Buckets with no applicable checks award full points, so missing tooling
- * never penalises a contestant. SKIPPED and ERROR checks are not applicable: they are excluded from
- * numerator and denominator, because ERROR is a judge-side failure and never costs the contestant points.
+ * never penalises a contestant. SKIPPED checks are not applicable: they are excluded from numerator and
+ * denominator. So are ERRORs of checks that cannot decide the verdict (non-blocking or quality): a
+ * judge-side failure must not cost an ACCEPTED contestant points. A blocking ERROR only reaches scoring
+ * when a proven FAIL already decided a non-ACCEPTED verdict; it keeps 0 credit, so an app that crashes
+ * the harness (e.g. with a huge response) cannot turn an errored bucket into full points.
  * The same rule holds for functional subtasks: a subtask without an applicable check is left out.
  */
 export function computeScore(
@@ -182,8 +185,9 @@ export function computeScore(
 
 const passCredit = (c: ScoredCheck) => (c.outcome === "PASS" ? 1 : 0);
 
-/** Whether a check counts towards points: SKIPPED (not run here) and ERROR (our fault) do not. */
-const applies = (c: ScoredCheck) => c.outcome !== "SKIPPED" && c.outcome !== "ERROR";
+/** Whether a check counts towards points (see computeScore). */
+const applies = (c: ScoredCheck) =>
+  c.outcome !== "SKIPPED" && !(c.outcome === "ERROR" && (!c.blocking || c.stage === "quality"));
 
 /**
  * JUDGE_SPEC §7.3: full credit within the SLO, falling linearly to 0 at 2× the SLO. Checks report
@@ -220,8 +224,8 @@ function scoreFunctional(
   for (const t of subtasks) {
     const mine = checks.filter((c) => c.group === t.id && applies(c));
     // Like weighted(): a subtask none of whose checks applied in this run (skipped on this runner, not
-    // in PRETEST, or judge-side ERROR) neither earns nor costs points. A subtask without any checks at
-    // all is a package bug that `epiq problem validate` rejects.
+    // in PRETEST, or a non-blocking ERROR) neither earns nor costs points. A subtask without any checks
+    // at all is a package bug that `epiq problem validate` rejects. A blocking ERROR fails its subtask.
     if (mine.length === 0) continue;
     totalPoints += t.points;
     // IOI-style: all-or-nothing per subtask.
