@@ -274,10 +274,25 @@ export interface Report {
   runnerClass: string;
   verdict: Verdict;
   verdictDetail: string[];
+  /**
+   * Checks that ended ERROR (judge-side) although the verdict was decided anyway: by a proven blocking
+   * FAIL, or because they are non-blocking. They cost no points; a platform may rejudge such runs.
+   */
+  erroredChecks?: string[];
   score: ScoreBreakdown;
   gates: GateResult[];
   checks: ScoredCheck[];
-  timings: { startedAt: string; finishedAt: string; totalMs: number };
+  timings: {
+    startedAt: string;
+    finishedAt: string;
+    totalMs: number;
+    /**
+     * Host suspension detection: the longest gap between the judge's 1 s heartbeat ticks beyond the
+     * interval, and the sum of all gaps over a few seconds. A long gap (sleep, standby, VM pause) makes
+     * the run JUDGE_ERROR, because every timer expired at once.
+     */
+    hostStall?: { maxGapMs: number; totalMs: number };
+  };
 }
 
 export * from "./runner.ts";
