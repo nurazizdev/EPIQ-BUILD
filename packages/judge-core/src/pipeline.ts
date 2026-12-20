@@ -119,7 +119,7 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     const finishedAt = new Date();
     const hostStall = heartbeat.stop();
     let v: VerdictOutput = forced
-      ? { ...forced, score: ZERO_SCORE, erroredChecks: [] }
+      ? { ...forced, score: { ...ZERO_SCORE }, erroredChecks: [] }
       : computeVerdict({ mode: req.mode, gates, checks, problem: req.problem });
     if (hostSuspended(hostStall)) {
       // Every timer expired at once on resume, so gate failures, time limits and harness timeouts in
@@ -129,7 +129,7 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
       v = {
         verdict: "JUDGE_ERROR",
         detail: [why, ...(forced?.detail ?? [])],
-        score: ZERO_SCORE,
+        score: { ...ZERO_SCORE },
         erroredChecks: [],
       };
     }
