@@ -617,6 +617,9 @@ async function control(
         timeoutMs: (DUMP_SECONDS + 30) * 1000,
         maxOutput: DUMP_MAX_BYTES,
       });
+      // pg_dump is killed inside the container after DUMP_SECONDS (exit 137), so outliving the exec's own,
+      // longer timeout means the judge's control channel hung, not the dump.
+      if (r.timedOut) return judgeFail("dump_db: docker compose exec hung", r);
       // A dump that fails, is blocked or is cut off says nothing either way: never judge on it. The app
       // controls everything that can cause that (its locks, its data volume, the load it puts on the
       // database), so it is INCONCLUSIVE, not a judge error: unless the judge cannot even reach the target.
@@ -625,7 +628,7 @@ async function control(
         if (alive.exitCode !== 0) return judgeFail("dump_db failed and the target does not respond", r);
         const why = r.truncated
           ? `the data is larger than ${DUMP_MAX_BYTES / 1024 / 1024} MiB`
-          : r.exitCode === 137 || r.timedOut
+          : r.exitCode === 137
             ? `pg_dump did not finish within ${DUMP_SECONDS}s`
             : `pg_dump failed (locked or refused): ${tail(r.stderr, 3, 1024)}`;
         return {

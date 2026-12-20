@@ -437,6 +437,15 @@ describe("the judge's database", () => {
     });
   }
 
+  it("a compose exec that outlives pg_dump's own in-container kill is a judge error", async () => {
+    const h = setup({
+      metas: [DUMP],
+      target: (_cmd, a) => (a && isExecDb(a, "pg_dump") ? { exitCode: 124, timedOut: true } : undefined),
+    });
+    const o = await h.run();
+    expect(outcomeOf(o, DUMP.id)?.outcome).toBe("ERROR");
+  });
+
   it("a failed dump on a target that no longer responds is a judge error", async () => {
     let dumped = false;
     const h = setup({
