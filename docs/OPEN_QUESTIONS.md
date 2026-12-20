@@ -22,3 +22,4 @@
 | 9 | **Brand name** | Keep "EPIQ BUILD" as the working name. Check the domain and trademark before Phase 2 branding. |
 | 10 | **Legal entity and jurisdiction** for the terms and privacy policy | Decide before any public launch. It affects data residency, sending code to an LLM provider, and the rules for prize contests. |
 | 11 | **Who writes problems after the seed set?** | You plus 1–2 trusted setters from the RoboContest community, paid per published problem. Problem Studio makes this scalable in Phase 2. |
+| 12 | **Sprint ranking: the last pretest-passing submission, or one the contestant selects?** Only one submission gets the full system test after a contest. | **Last pretest-passing by default, with an optional "select final" button** that the contestant can use until the contest ends. It's familiar from Codeforces, and it stops someone losing points because a last-minute commit was worse. |

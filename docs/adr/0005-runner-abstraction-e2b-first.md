@@ -34,6 +34,11 @@ The founder's laptop has KVM in WSL2 but no Docker yet.
 - Cold-start times for the custom templates.
 - Concurrency limits per plan.
 - `docker kill`/`pause` through the E2B command API.
+- **First thing in milestone 1.2: the TLS-intercepting egress proxy.** E2B's egress proxy reportedly terminates HTTPS with its own CA. Containers that `docker build` creates inside the VM won't trust that CA, so `npm install` and `pip install` could fail during builds. Fallbacks, in order:
+  1. Allowlist rules that pass TLS through without interception.
+  2. Point the in-VM Docker daemon and BuildKit at our own pull-through registry mirrors.
+  3. Inject the CA into build containers through BuildKit configuration.
+  4. Move to self-hosted Firecracker with an SNI-based allowlist proxy that doesn't intercept traffic.
 
 ## Alternatives considered
 

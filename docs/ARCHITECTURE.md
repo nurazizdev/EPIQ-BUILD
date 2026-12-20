@@ -60,10 +60,12 @@ sequenceDiagram
   W->>T: upload snapshot, compose build
   W->>T: network → deny-all, egress probe
   W->>T: start backing services, compose up, wait /health
-  W->>X: create tester (hidden tests via presigned URL)
-  X->>T: contract, functional, security, performance checks (HTTP)
-  W->>T: control channel: kill / pause / inspect (reliability, white-box)
+  W->>T: run contestant's own tests (before any hidden check)
+  W->>X: create tester (egress: target port URL only), write hidden tests via file API
+  X->>T: contract, functional, security, performance checks (HTTP via port URL)
+  W->>T: control channel: kill / pause / inspect / read canary (reliability, white-box)
   X->>T: reliability checks
+  W->>X: read results.json via file API
   W->>OS: upload logs, evidence, report
   W->>API: signed result callback (stage events + final report)
   API->>DB: persist run, checks, verdict, score

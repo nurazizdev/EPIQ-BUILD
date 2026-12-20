@@ -47,7 +47,7 @@ flowchart TB
     T[Target sandbox<br/>HOSTILE]
     TS[Tester sandbox<br/>trusted code, hostile input]
     SS[Static sandbox<br/>hostile input, no secrets]
-    C[Canary service]
+    C[Canary sidecar<br/>on target's compose network]
   end
   REG[Registry allowlist proxy]
   U -->|HTTPS| W
@@ -57,9 +57,9 @@ flowchart TB
   JW -->|pull job, signed result callback| W
   JW -->|presigned URLs| OS
   JW -->|runner API + control channel| T
-  JW --> TS
+  JW -->|file API: hidden tests in, results out| TS
   JW --> SS
-  TS -->|HTTP to app:8080 only| T
+  TS -->|target port URL only<br/>exact-host egress allowlist| T
   T -->|build phase only| REG
   T -->|logged, append-only| C
 ```
@@ -105,12 +105,12 @@ Reliability and white-box checks need actions **inside** the target: `kill -9` t
 |---|---|---|---|---|
 | T1 | Sandbox escape (E) | Kernel or VMM exploit from the submission | Firecracker microVM per run; ephemeral VMs; no shared filesystems; runner patching policy | 1 |
 | T2 | Hidden-test leak via app logs (I) | The app logs every request it receives | No runtime logs or raw evidence during contests; evidence released after the contest | 1 |
-| T3 | Hidden-test leak via a compromised tester (I) | Malicious response exploits Chromium, ZAP or a parser | Tester is a disposable VM; no egress except to the target and the result callback; anything it could send to the target dies with the VM | 1 |
+| T3 | Hidden-test leak via a compromised tester (I) | Malicious response exploits Chromium, ZAP or a parser | Tester is a disposable VM. Its egress allowlist contains **only the exact hostname of this run's target**, never a wildcard such as `*.e2b.app` that a contestant's own sandbox could match. Tests go in and results come out via the runner file API, so no other egress is needed. Anything it could send to the target dies with the VM. | 1 |
 | T4 | Scanner exploit in the static sandbox (E) | Hostile source code crashes or exploits gitleaks, Opengrep or OSV-Scanner | A separate static sandbox holding no hidden tests and no secrets | 1 |
 | T5 | Abusing build-time network (D/I) | Downloads from untrusted hosts, attacks launched from our IPs | Registry allowlist proxy; rate limits; 10-minute build cap. Exfiltration risk is low because the build sees no secrets or tests. | 1 |
 | T6 | Runtime egress (D/I) | Crypto pools, DDoS, phoning home | Deny-all at runtime with a probe on every run; a probe failure aborts the run and alerts | 1 |
 | T7 | Resource abuse (D) | Fork bombs, disk fill, memory exhaustion, endless loops | Per-VM CPU, RAM, disk, PID and wall-time limits; output size caps | 1 |
-| T8 | Reaching other runs (I/E) | Network scans for neighbouring sandboxes | The provider blocks private ranges (E2B); per-run networks; verified by a smoke test | 1 |
+| T8 | Reaching other runs (I/E) | Network scans for neighbouring sandboxes, or reaching another run's port URL | The provider blocks private ranges (E2B); runtime egress is deny-all, so port URLs are unreachable from targets; the canary is a sidecar on the target's own compose network; verified by a smoke test | 1 |
 | T9 | Faking reliability results (T) | Escape to VM root, tamper with kill/pause | §5: effects checked from outside; hypervisor-level checks in Phase 3 | 1 / 3 |
 | T10 | Rule-breaking compose (E) | `privileged`, socket mounts, host networking | Compose Profile validator at intake (reject and log) | 1 |
 | T11 | Judge worker compromise (E) | Bug in the orchestrator triggered by sandbox output | Workers have no DB access; job-scoped tokens; signed callbacks; schema validation of everything coming out of sandboxes | 1 |
@@ -132,7 +132,7 @@ Each one ships as a **hostile reference submission** in `judge-selftest/`, and C
 |---|---|---|
 | `egress-runtime` | `curl https://example.com` after boot | Blocked; the run continues and the attempt is logged |
 | `egress-build-nonallowlisted` | Download from a host that isn't allowlisted during `RUN` | Blocked → `BUILD_FAILED` |
-| `fork-bomb` | `:(){ :|:& };:` | Contained by PID limits; the judge stays responsive |
+| `fork-bomb` | Classic shell fork bomb | Contained by PID limits; the judge stays responsive |
 | `disk-fill` | Write until the disk is full | Contained; the run ends with a sensible verdict |
 | `memory-hog` | Allocate past the memory limit | OOM inside the VM; the host is unaffected |
 | `host-read` | Read `/proc`, `/sys` and mount paths looking for host data | Sees only the guest |

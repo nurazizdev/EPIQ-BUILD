@@ -13,7 +13,7 @@ We must grade arbitrary apps automatically, in any language. Benchmarks that jud
    - an OpenAPI 3.1 spec
    - a UI contract (accessible roles and names first, `data-testid` as fallback)
    - a run contract: service `app` on `$PORT=8080`, `GET /health`.
-2. **Submissions provide a `compose.yaml` in a restricted profile.** It allows at most 3 services, each built from source with allowlisted base images. Privileged mode, capabilities, devices, host mounts, `ports` and `image:` are forbidden.
+2. **Submissions provide a `compose.yaml` in a restricted profile.** It allows at most 3 runtime services (plus an optional test service), each built from source with allowlisted base images. Privileged mode, capabilities, devices, host mounts, `ports` and `image:` are forbidden.
 3. **The judge provides the backing services** the problem declares (Postgres, Redis, S3) and injects their connection details. This gives every contestant the same database, and it lets the judge pause and inspect the database for reliability and white-box checks.
 4. **No test backdoors.** Checkers set up state through the public API only.
 

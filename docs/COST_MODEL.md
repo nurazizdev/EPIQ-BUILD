@@ -27,7 +27,7 @@
 
 1. Sandbox compute is cheap per run. A judge run costs roughly a thousand times more than a C++ run on RoboContest, but it's still cents.
 2. **LLM review is the expensive part.** A Sonnet review costs about 4× a full sandbox run. It must run only on submissions that pass the gates, and use batching and caching.
-3. **E2B makes sense until roughly 15–20k runs per month.** Beyond that, self-hosted Firecracker on bare metal costs about a third as much per run, but it needs real engineering and operations time.
+3. **E2B makes sense until roughly 15–20k runs per month.** Beyond that, self-hosted Firecracker on bare metal is roughly 2–3× cheaper per run, but it needs real engineering and operations time.
 
 ## 2. Per-run breakdown (E2B, defaults from JUDGE_SPEC)
 
@@ -69,12 +69,12 @@ Assumptions: about 60k input tokens of repo code plus rubric, and about 5k outpu
 |---|---|---|
 | **A. Phase 1 development** | ~1,500 runs (validation is about 27 runs per package; plus development iteration) | ~$100, **covered by the free credit** |
 | **B. 300-person Sprint contest** | 1,800 pretests ($43) + 300 system tests ($20) + 300 CR runs ($20) + ~100 batched Sonnet reviews ($16) | **≈ $100 per contest** |
-| **C. Practice archive, 2,000 monthly active users** | 30,000 FULL-equivalent runs/month | E2B ≈ $2,000/month vs **~€500–700/month self-hosted** (5–7 AX42) plus operations |
+| **C. Practice archive, 2,000 monthly active users** | 30,000 FULL-equivalent runs/month | E2B ≈ $2,000/month vs **~€700–800/month self-hosted** (7–8 AX42 at 50% utilisation) plus operations |
 | **D. Fixed platform costs (Phase 2)** | E2B Pro, app hosting, managed Postgres, object storage | ≈ $250–400/month |
 
 ## 5. Self-hosting break-even (Phase 3 decision)
 
-- **AX42 capacity.** Hetzner lists about 8 cores / 16 threads. A run needs about 5 vCPU **without CPU overcommit**, because load tests have to be fair. That leaves room for about 3 concurrent runs, or ~13 runs/hour. At 50% utilisation that's ~4,600 runs/month, or about **€0.02 per run**.
+- **AX42 capacity.** Assume about 8 cores / 16 threads; **the core count is unverified, so check Hetzner's page**. A run needs about 5 vCPU **without CPU overcommit**, because load tests have to be fair. That leaves room for about 3 concurrent runs of ~16 min each, or ~11 runs/hour. At 50% utilisation that's ~4,000 runs/month, or about **€0.025 per run**.
 - **On compute alone**, one box pays for itself at ~1,600 runs/month.
 - **But self-hosting carries engineering and operations costs:**
   - a custom guest kernel with Docker support

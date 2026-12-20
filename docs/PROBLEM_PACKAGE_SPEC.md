@@ -84,6 +84,8 @@ pretest:                       # which checks run in PRETEST mode
 | Performance | 60 s mixed workload; p95 within the relative SLO; error rate < 1% | `PERFORMANCE_LIMIT_EXCEEDED` |
 | **CR1** (released later) | Multi-currency wallets with a fixed FX table; cross-currency transfers convert with banker's rounding; **every old check still passes** | `WRONG_BEHAVIOR` / `REGRESSION` |
 
+**Rate-limit rule.** All tester traffic comes from one IP (JUDGE_SPEC §3.5). The statement therefore defines the brute-force limit **per account**: after 10 failed logins for one account within 60 s, the API returns `429` for that account. Per-IP limits are not required. The load profile uses at least 50 accounts and stays under every per-account limit.
+
 **Flawed references for package validation (minimum set):**
 
 | Reference | The flaw | Expected verdict |

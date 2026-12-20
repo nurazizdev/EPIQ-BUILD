@@ -34,7 +34,7 @@ The contestant provides a `compose.yaml` at the repository root. It contains onl
 
 | Allowed | Forbidden (submission is `REJECTED`) |
 |---|---|
-| Up to **3 services**, each with `build:` (context inside the repo) | `image:` on contestant services (everything must build from source) |
+| Up to **3 runtime services**, each with `build:` (context inside the repo), plus an optional **test service** labelled `epiq.role: test` (§5, stage 6) | `image:` on contestant services (everything must build from source) |
 | `command`, `entrypoint`, `environment`, `depends_on`, `healthcheck`, `user`, `working_dir`, `read_only`, `labels` | `privileged`, `cap_add`, `devices`, `security_opt`, `sysctls`, `pid`, `ipc`, `network_mode` |
 | Named volumes and `tmpfs` | Bind mounts, the Docker socket, `secrets`/`configs` that come from files outside the repo |
 | `expose` | `ports` (the judge controls what's exposed), `extra_hosts`, `dns`, external networks |
@@ -61,6 +61,10 @@ Problems **must not** require reset, seed or debug endpoints. A test-only endpoi
 ### 3.4 Readiness
 
 `GET /health` must return `200` within **90 s** of start (problems may override this). Otherwise the verdict is `BOOT_FAILED`.
+
+### 3.5 One source IP
+
+All tester traffic comes from **one IP address**. Problems must therefore define rate limits **per account or per API key, never per IP**. A per-IP limit would make the load test fail, and a missing limit is a finding (CWE-307). Load profiles must spread their traffic over many accounts and stay under the per-account limits.
 
 ## 4. API and UI contracts
 
@@ -89,19 +93,25 @@ flowchart LR
 |---|---|---|---|---|
 | 0 | **Intake** | control plane | Fetch the repo at the commit SHA and store an immutable snapshot keyed by content hash. Enforce size limits (repo ≤ 50 MB, ≤ 5,000 files). Run path and symlink sanity checks and validate the Compose Profile. | `REJECTED` |
 | 1 | **Build** | target sandbox | `docker compose build`. Network access goes only through the **registry allowlist** (npm, PyPI, Go proxy, Maven Central, crates.io, Debian/Alpine mirrors, our base-image cache). Wall time ≤ 10 min. | `BUILD_FAILED` |
-| — | *network lock* | target sandbox | Switch egress to **deny-all**, then run a probe that must fail to reach the internet. If the probe succeeds, the run aborts as `JUDGE_ERROR` and an alert fires. | — |
+| — | *network lock* | target sandbox | Switch egress to **deny-all**, then run a probe that must fail to reach the internet (a probe host that is never allowlisted). If the probe succeeds, the run aborts as `JUDGE_ERROR` and an alert fires. | — |
 | 2 | **Boot** | target sandbox | Start the backing services and `compose up`, then wait for `/health`. Boot logs are captured **only until health is reached**. | `BOOT_FAILED` |
 | 3a | **Contract** | tester sandbox | Property-based fuzzing generated from the OpenAPI spec (Schemathesis): schema conformance, no 5xx on invalid input, documented status codes. | `CONTRACT_VIOLATION` |
 | 3b | **Functional** | tester sandbox | Hidden API scenario tests, plus Playwright E2E for full-stack problems. Organised into IOI-style **subtasks**. | `WRONG_BEHAVIOR` |
 | 4 | **Security** | tester + target | The problem's **exploit suite** (§6), generic DAST (ZAP API scan plus selected Nuclei templates, run with a time budget), checks on headers, cookies and CORS, and white-box checks (e.g. passwords stored in plain text). | `SECURITY_BREACH` |
 | 5a | **Performance** | tester sandbox | Load test (k6) on the problem's workload profile. Measures p95 latency and error rate against the SLO (§7.4). | `PERFORMANCE_LIMIT_EXCEEDED` |
 | 5b | **Reliability** | tester + target | Race and concurrency invariants, idempotency, **crash durability** (`kill -9` the app, restart it, check the data), **dependency fault** (pause the DB, expect graceful errors, resume, expect recovery), malformed input. | `RELIABILITY_FAILURE` |
-| 6 | **Static and quality** | static sandbox (runs alongside 1–5) | Secret scanning (gitleaks), dependency audit (OSV-Scanner), SAST (Opengrep with our own rules, **advisory only**), whether the contestant's own tests exist and pass (run in a separate pass inside the target), basic metrics. The LLM review comes in Phase 3. | — (points only) |
+| 6 | **Static and quality** | static sandbox (runs alongside 1–5) | Secret scanning (gitleaks), dependency audit (OSV-Scanner), SAST (Opengrep with our own rules, **advisory only**), basic metrics. The LLM review comes in Phase 3. **The contestant's own tests** (the optional `epiq.role: test` service) run inside the target **right after boot, before any hidden check**. If they ran later, a test could print hidden requests the app had saved. Their output follows the same visibility rules as runtime logs (§9). | — (points only) |
 | 7 | **Verdict and report** | control plane | Apply §7. Write the JSON report and the human-readable report. | — |
 
 **Limits per run (defaults):** target 2 vCPU / 4 GiB; tester 2 vCPU / 4 GiB; total wall time ≤ 25 min. Stage time budgets live in `problem.yaml`.
 
 **Where checks run matters.** Checkers and hidden tests live **only** in the tester sandbox, never in the target. Actions that need to reach inside the target (kill, pause, white-box inspection) go through the runner's control channel. They are never run by code the contestant controls. See the trust analysis in [THREAT_MODEL.md](THREAT_MODEL.md).
+
+**Network paths on E2B.** E2B provides no private network between sandboxes. It blocks private address ranges.
+
+- **Tester → target:** the tester reaches the target only through the target's **port URL**, protected by a traffic access token. The Phase 1 spike must verify this restriction.
+- **The tester's egress allowlist is that one exact hostname.** Never a wildcard such as `*.e2b.app`: a contestant could open their own sandbox under the same domain and receive exfiltrated hidden tests.
+- **Hidden tests go in, and `results.json` comes out, through the runner's file API**, driven by the worker. The tester needs no access to object storage or to the result callback.
 
 ## 6. Security checks: how exploits are judged
 
@@ -120,7 +130,9 @@ Without this rule, a broken app would look secure. BaxBench avoids the same trap
 
 Each check declares `cwe`, `asvs` (OWASP ASVS 5.0 requirement id), `severity` (`critical | high | medium | low`) and `blocking` (defaults to true for critical and high).
 
-**Detecting blind attacks.** The target network includes an append-only **canary service** at `canary.epiq.internal`. It serves fake cloud-metadata credentials and logs every request. SSRF, blind XSS and webhook-abuse checks point the app at the canary, and a hit is proof. Stored-XSS checks render pages in the tester's browser as the victim and watch for payload execution.
+**Detecting blind attacks.** An append-only **canary service** serves fake cloud-metadata credentials and logs every request. SSRF, blind XSS and webhook-abuse checks point the app at the canary, and a hit is proof. Stored-XSS checks render pages in the tester's browser as the victim and watch for payload execution.
+
+Where does the canary live? The target has deny-all egress, so it can't be anywhere on the internet. **MVP choice:** a judge-injected **sidecar container** on the target's compose network, with the alias `canary.epiq.internal`. The worker reads its log through the control channel. This carries the same residual risk as THREAT_MODEL §5. **Fallback, if the spike finds problems:** a per-run canary endpoint on our own infrastructure, allowlisted in the target's runtime egress. The egress probe then targets a different host.
 
 **Exploit success is final.** A succeeded attack is never retried away. Race-condition attacks run *K* attempts (default 5), and one invariant violation is enough to fail.
 
@@ -163,7 +175,10 @@ The headline shows the most important problem. The report always lists **all** f
 | Quality | 10 | Own tests present and passing (5), clean static scan (5). LLM review joins this bucket in Phase 3. |
 | **Change request** | +30 (separate part) | New-feature checks, plus **all** old checks re-run. Any regression in old checks makes the part's verdict `REGRESSION`. |
 
-**Contest ranking uses the best *single* submission per problem**, not the best result per subtask across different submissions. Combining subtasks from different submissions would reward an app that doesn't exist. Ties are broken by the time of that submission.
+**Which submission counts** is always **one whole submission**, never the best result per subtask combined across submissions (that would reward an app that doesn't exist).
+
+- **Sprint contests:** the **FULL (system-test) result of the contestant's final submission**. By default that's the last submission that passed its pretests. Whether contestants may *select* a different one is an open question (OPEN_QUESTIONS #12). Ties are broken by the submission time.
+- **Practice:** the best FULL result across all submissions.
 
 ### 7.4 Performance SLOs are relative
 
