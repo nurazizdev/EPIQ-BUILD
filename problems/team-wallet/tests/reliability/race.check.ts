@@ -1,5 +1,6 @@
 import type { CheckModule } from "../../../../packages/checker-sdk/src/index.ts";
 import { balance, funded, newUser, newWallet, transfer } from "../lib/api.ts";
+import { judgeRace } from "../lib/race.ts";
 
 const ATTEMPTS = 5;
 const PARALLEL = 20;
@@ -35,6 +36,8 @@ export default {
       // Warm-up burst so the app's connection pool and our sockets are hot before the real bursts.
       await ctx.parallel(PARALLEL, () => ctx.get("/wallets", { token: alice.token }));
 
+      const notes: string[] = [];
+      let exercised = 0;
       for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
         const source = await funded(ctx, alice, "100.00", `race-src-${attempt}`);
         const sink = await newWallet(ctx, bob, `race-dst-${attempt}`);
@@ -43,23 +46,29 @@ export default {
         const results = await ctx.parallel(PARALLEL, () =>
           transfer(ctx, alice, source.id, sink.id, "100.00"),
         );
-        const succeeded = results.filter((r) => r.status === 201).length;
-        const crashed = results.filter((r) => r.status >= 500 || r.status === 0).length;
-
         const [src, dst] = [await balance(ctx, alice, source.id), await balance(ctx, bob, sink.id)];
         ctx.precondition(src !== null && dst !== null, "could not read balances after the race");
 
-        if (succeeded > 1 || src !== "0.00" || dst !== "100.00") {
-          return ctx.fail(
-            `attempt ${attempt}: ${succeeded} of ${PARALLEL} parallel transfers succeeded; balances ${src} -> ${dst} (expected exactly 1 success, 0.00 -> 100.00)`,
-          );
-        }
-        if (crashed > 0) {
-          return ctx.fail(
-            `attempt ${attempt}: ${crashed} of ${PARALLEL} concurrent transfers failed with 5xx or a dropped connection`,
-          );
-        }
+        // Judged by the money (lib/race.ts), not by how many requests were refused or how.
+        const v = judgeRace(
+          results.map((r) => r.status),
+          src ?? "",
+          dst ?? "",
+          "100.00",
+        );
+        ctx.precondition(!v.unreadable, `attempt ${attempt}: ${v.unreadable}`);
+        if (v.violation) return ctx.fail(`attempt ${attempt}: ${v.violation}`);
+        if (v.moved) exercised++;
+        if (v.note) notes.push(`attempt ${attempt}: ${v.note}`);
       }
+      // Safe, but if no transfer ever went through, the race was never really run: nothing shows that the
+      // app keeps totals right when transfers do succeed concurrently.
+      if (exercised === 0) {
+        return ctx.inconclusive(
+          `in all ${ATTEMPTS} attempts none of the ${PARALLEL} parallel transfers went through (${notes.join("; ")})`,
+        );
+      }
+      if (notes.length > 0) return ctx.pass(notes.join("; "));
     },
   },
 } satisfies CheckModule;

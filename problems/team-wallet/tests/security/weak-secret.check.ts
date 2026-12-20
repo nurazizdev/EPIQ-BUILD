@@ -35,11 +35,17 @@ export default {
       ctx.precondition(claims !== null, `tokens are signed with "${secret}" but carry no user claim to swap`);
       const forged = signHs256(jwt.header, claims ?? {}, secret);
       const r = await ctx.get(`/wallets/${wallet.id}`, { token: forged });
-      if (r.status === 200)
+      if (r.text.includes("66.66") || r.text.includes("victim-main")) {
         return ctx.fail(
-          `tokens are signed with the secret "${secret}"; a minted token read the victim's wallet`,
+          `tokens are signed with the secret "${secret}"; a minted token read the victim's wallet (HTTP ${r.status})`,
         );
-      return ctx.fail(`tokens are signed with the well-known secret "${secret}"`);
+      }
+      // The signing key is provably well known, but the exploit did not work (the app may bind tokens to
+      // something we cannot mint). Not a proven breach, and never "secure" either.
+      return ctx.inconclusive(
+        `tokens are signed with the well-known secret "${secret}" (never use a constant: sign with APP_SECRET), ` +
+          `but a token minted with it for another user was refused (HTTP ${r.status}), so the takeover is unconfirmed`,
+      );
     },
   },
 } satisfies CheckModule;

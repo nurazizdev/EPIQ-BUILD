@@ -38,9 +38,17 @@ export default {
       const s = ctx.state.load<Saved>();
       const r = await ctx.get(`/wallets/${s.wallet}`, { token: s.token, timeoutMs: PROBE_LIMIT_MS });
       if (r.status === 0) {
-        return r.ms < 1_000
+        // Told apart by what happened, not by how long it took: a connection can be dropped at any time.
+        if (/timeout/i.test(r.text) || r.ms >= PROBE_LIMIT_MS - 250)
+          return ctx.fail(
+            `a request hung for more than ${PROBE_LIMIT_MS / 1000}s while the database was stalled`,
+          );
+        const health = await ctx.get("/health", { timeoutMs: 3_000 });
+        return health.status === 0
           ? ctx.fail("the app stopped accepting connections while the database was stalled (crashed?)")
-          : ctx.fail(`a request hung for more than ${PROBE_LIMIT_MS / 1000}s while the database was stalled`);
+          : ctx.fail(
+              `while the database was stalled the app dropped the connection after ${r.ms} ms instead of answering with a 5xx`,
+            );
       }
       if (r.status >= 400 && r.status < 500) {
         return ctx.fail(

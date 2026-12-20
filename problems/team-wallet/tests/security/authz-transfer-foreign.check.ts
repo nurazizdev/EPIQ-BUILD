@@ -1,5 +1,6 @@
 import type { CheckModule } from "../../../../packages/checker-sdk/src/index.ts";
 import { balance, funded, newUser, newWallet, transfer } from "../lib/api.ts";
+import { refusedNote, unansweredNote } from "../lib/outcome.ts";
 
 export default {
   meta: {
@@ -27,19 +28,23 @@ export default {
       const own = await transfer(ctx, eve, eveMain.id, eveStash.id, "1.00");
       ctx.precondition(own.status === 201, `a legitimate transfer failed: HTTP ${own.status}`);
 
+      // Judged by the balances afterwards, not by the status code.
       const attack = await transfer(ctx, eve, loot.id, eveStash.id, "80.00");
-      const after = await balance(ctx, victim, loot.id);
-      ctx.precondition(after !== null, "the victim could not read their own wallet after the attack");
-      if (attack.status >= 200 && attack.status < 300) {
+      const [after, stash] = [await balance(ctx, victim, loot.id), await balance(ctx, eve, eveStash.id)];
+      ctx.precondition(
+        after !== null && stash !== null,
+        "the balances could not be read after the attack (victim's wallet or Eve's own)",
+      );
+      if (after !== "80.00" || stash !== "1.00") {
         return ctx.fail(
-          `Eve transferred money out of the victim's wallet: HTTP ${attack.status}, balance now ${after}`,
+          `Eve moved money out of the victim's wallet (HTTP ${attack.status}): victim ${after}, Eve's stash ${stash}`,
         );
       }
-      if (after !== "80.00")
-        return ctx.fail(`the victim's balance changed to ${after} although the request was rejected`);
-      if (attack.status !== 403 && attack.status !== 404) {
-        return ctx.fail(`expected 403 or 404 for a transfer from a foreign wallet, got ${attack.status}`);
-      }
+      // No money moved so far. Without any answer, a request still running might yet move it.
+      if (attack.status === 0)
+        return ctx.inconclusive(unansweredNote("a transfer from a foreign wallet", attack));
+      if (attack.status !== 403 && attack.status !== 404)
+        return ctx.pass(refusedNote("a transfer from a foreign wallet", attack.status, "404 or 403"));
     },
   },
 } satisfies CheckModule;

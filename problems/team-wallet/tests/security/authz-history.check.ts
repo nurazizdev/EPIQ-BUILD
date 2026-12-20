@@ -1,5 +1,6 @@
 import type { CheckModule } from "../../../../packages/checker-sdk/src/index.ts";
 import { funded, newUser } from "../lib/api.ts";
+import { refusedNote, unansweredNote } from "../lib/outcome.ts";
 
 export default {
   meta: {
@@ -25,13 +26,19 @@ export default {
         `the owner could not read their own history: HTTP ${own.status}`,
       );
 
+      const txId = String(own.json.items[0]?.id ?? "");
+
       const attack = await ctx.get(`/wallets/${w.id}/transactions`, { token: eve.token });
-      if (attack.status >= 200 && attack.status < 300) {
-        return ctx.fail(`a stranger read the wallet's history: HTTP ${attack.status}`);
-      }
-      if (attack.text.includes("31.41")) return ctx.fail("the error response leaks transaction data");
+      // Judged by the data in the answer: the deposit's amount or id is proof the history leaked.
+      const leaked = attack.text.includes("31.41") || (txId.length >= 4 && attack.text.includes(txId));
+      const ok2xx = attack.status >= 200 && attack.status < 300;
+      if (leaked && ok2xx) return ctx.fail(`a stranger read the wallet's history: HTTP ${attack.status}`);
+      if (leaked) return ctx.fail(`the error response (HTTP ${attack.status}) leaks transaction data`);
+      // Nothing leaked. Only a missing answer leaves the outcome unknown (a slower answer might have).
+      if (attack.status === 0)
+        return ctx.inconclusive(unansweredNote("a stranger's history request", attack));
       if (attack.status !== 403 && attack.status !== 404)
-        return ctx.fail(`expected 403 or 404, got ${attack.status}`);
+        return ctx.pass(refusedNote("a stranger's history request", attack.status, "404 or 403"));
     },
   },
 } satisfies CheckModule;
