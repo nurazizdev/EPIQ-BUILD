@@ -74,11 +74,28 @@ async def body(request: Request) -> dict[str, Any]:
         raise HttpError(415, "unsupported_media_type", "Content-Type must be application/json")
     try:
         data = json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):  # RecursionError: absurdly deep nesting
         raise bad_request("malformed JSON") from None
     if not isinstance(data, dict):
         raise bad_request("JSON object body required")
+    if _has_nul(data):
+        raise bad_request("strings must not contain U+0000")
     return data
+
+
+def _has_nul(root: Any) -> bool:
+    """PostgreSQL text can't hold U+0000: reject it here (400) instead of failing in the database (500)."""
+    stack = [root]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, str):
+            if "\x00" in v:
+                return True
+        elif isinstance(v, dict):
+            stack.extend(v.values())
+        elif isinstance(v, list):
+            stack.extend(v)
+    return False
 
 
 def require_user(request: Request) -> str:

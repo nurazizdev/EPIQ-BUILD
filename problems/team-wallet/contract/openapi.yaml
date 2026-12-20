@@ -11,6 +11,9 @@ info:
       (`{ "type", "title", "status" }`); checks only rely on the status code.
     - Money is a decimal **string** with up to 2 decimals in requests (`"12.3"`, `"12.34"`) and exactly 2 in
       responses (`"12.30"`). Requests accept `0.01` to `1000000.00` per operation. Never use floats.
+    - Protocol-level rejections are allowed where listed: `413` (body too large; bodies up to 16 KiB must
+      be accepted), `414` (URL too long) and `415` (body is not JSON). A body string containing U+0000 may
+      be rejected with `400`.
     - Authentication: `Authorization: Bearer <token>` from `POST /auth/login`. Tokens are valid for at
       least 1 hour. Missing or invalid token → `401`.
     - Wallet visibility: a user who is not a member of a wallet MUST get `404` (preferred) or `403` for every
@@ -55,6 +58,8 @@ paths:
                   id: { type: string }
                   username: { type: string }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "409": { description: Username already taken }
 
   /auth/login:
@@ -80,6 +85,8 @@ paths:
                 properties:
                   token: { type: string }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "401": { description: Unknown username or wrong password (indistinguishable) }
         "429": { description: Too many failed logins for this account }
 
@@ -112,6 +119,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Wallet" }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
   /wallets/{id}:
@@ -127,6 +136,7 @@ paths:
               schema: { $ref: "#/components/schemas/Wallet" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotVisible" }
+        "414": { $ref: "#/components/responses/UriTooLong" }
 
   /wallets/{id}/members:
     parameters:
@@ -156,10 +166,13 @@ paths:
                   username: { type: string }
                   role: { enum: [member, viewer] }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { description: The caller is a member or viewer of this wallet, not its owner }
         "404": { description: Wallet not visible to the caller, or no such username }
         "409": { description: The user is already in this wallet }
+        "414": { $ref: "#/components/responses/UriTooLong" }
 
   /wallets/{id}/deposits:
     parameters:
@@ -191,9 +204,12 @@ paths:
                   amount: { $ref: "#/components/schemas/Money" }
                   created_at: { type: string, format: date-time }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { description: The caller is a viewer }
         "404": { $ref: "#/components/responses/NotVisible" }
+        "414": { $ref: "#/components/responses/UriTooLong" }
 
   /transfers:
     parameters:
@@ -229,6 +245,8 @@ paths:
                   amount: { $ref: "#/components/schemas/Money" }
                   created_at: { type: string, format: date-time }
         "400": { description: Invalid amount, missing Idempotency-Key, or source equals destination }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { description: The caller is a viewer of the source wallet }
         "404": { description: Source wallet not visible to the caller, or destination does not exist }
@@ -273,6 +291,7 @@ paths:
         "400": { description: Invalid limit or cursor }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotVisible" }
+        "414": { $ref: "#/components/responses/UriTooLong" }
 
 components:
   securitySchemes:
@@ -319,3 +338,6 @@ components:
     BadRequest: { description: Validation error (including malformed JSON) }
     Unauthorized: { description: Missing, malformed, expired or forged token }
     NotVisible: { description: No such wallet, or the caller is not a member of it }
+    TooLarge: { description: The request body is larger than the server accepts }
+    UnsupportedMediaType: { description: The request body is not JSON }
+    UriTooLong: { description: The URL (for example a path parameter) is longer than the server accepts }

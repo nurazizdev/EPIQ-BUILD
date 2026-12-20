@@ -96,6 +96,11 @@ export const CheckMeta = z
     origin: z.enum(["base", "cr1", "cr2"]).default("base"),
     pretest: z.boolean().default(false),
     steps: z.array(CheckStep).min(1),
+    /**
+     * Runner classes where this check proves something (judge self-tests, e.g. disk quotas only exist
+     * on e2b). On other runners it is SKIPPED, never run. Problem checks leave this unset.
+     */
+    runners: z.array(z.string().min(1)).min(1).optional(),
   })
   .strict()
   .superRefine((m, ctx) => {
@@ -112,6 +117,8 @@ export const CheckResult = z
     positiveControl: z.enum(["PASS", "FAIL", "NOT_APPLICABLE"]).default("NOT_APPLICABLE"),
     message: z.string().optional(),
     evidence: z.unknown().optional(),
+    /** Measurements kept on every outcome (e.g. a load test's p95); used for calibration and reports. */
+    metrics: z.record(z.string(), z.number()).optional(),
     durationMs: z.number().nonnegative(),
   })
   .strict();
@@ -166,10 +173,47 @@ export const ProblemConfig = z
       })
       .strict(),
     scoring: ScoringWeights.default(ScoringWeights.parse({})),
+    /** Relative performance SLO (JUDGE_SPEC §7.4): p95 <= max(floor_p95_ms, k × reference p95). */
+    performance: z
+      .object({
+        k: z.number().positive().default(3),
+        floor_p95_ms: z.number().positive().default(200),
+        max_error_rate: z.number().min(0).max(1).default(0.01),
+      })
+      .strict()
+      .optional(),
     subtasks: z.array(z.object({ id: z.string(), points: z.number().positive() }).strict()).default([]),
   })
   .strict();
 export type ProblemConfig = z.infer<typeof ProblemConfig>;
+
+/**
+ * calibration.yaml (written by `epiq problem calibrate`): the correct reference's measured p95 per runner
+ * class and performance check. Excluded from the package version hash, so writing it does not make itself
+ * stale; `packageVersion` records which package it was measured on.
+ */
+export const CalibrationEntry = z
+  .object({
+    p95_ms: z.number().positive(),
+    runs: z.number().int().positive(),
+    /** Every run's p95, so the spread (runner noise) is visible. */
+    samples: z.array(z.number()).optional(),
+    reference: z.string(),
+    package_version: z.string(),
+    measured_at: z.string(),
+  })
+  .strict();
+export type CalibrationEntry = z.infer<typeof CalibrationEntry>;
+export const Calibration = z.record(z.string(), z.record(z.string(), CalibrationEntry));
+export type Calibration = z.infer<typeof Calibration>;
+
+/** What the judge tells a performance check (tester config.json `slo`, keyed by check id). */
+export interface Slo {
+  p95Ms: number;
+  maxErrorRate: number;
+  /** How p95Ms was derived, for the report. */
+  basis: string;
+}
 
 /** reference/flawed/<name>/expected.yaml */
 export const ExpectedOutcome = z
@@ -208,6 +252,7 @@ export interface ScoredCheck extends CheckMeta {
   message?: string | undefined;
   /** Request/response trail from the checker. Setters and local runs only; never shown during contests. */
   evidence?: unknown;
+  metrics?: Record<string, number> | undefined;
   durationMs: number;
 }
 

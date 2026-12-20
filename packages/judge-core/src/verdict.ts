@@ -130,6 +130,7 @@ export function computeScore(
     base.filter((c) => c.stage === "performance"),
     () => 1,
     w.performance,
+    performanceCredit,
   );
   const quality = weighted(
     base.filter((c) => c.stage === "quality"),
@@ -150,16 +151,30 @@ export function computeScore(
   };
 }
 
+const passCredit = (c: ScoredCheck) => (c.outcome === "PASS" ? 1 : 0);
+
+/**
+ * JUDGE_SPEC §7.3: full credit within the SLO, falling linearly to 0 at 2× the SLO. Checks report
+ * `metrics.sloRatio` (measured p95 / SLO p95) when they fail on latency. Other failures earn nothing.
+ */
+export function performanceCredit(c: ScoredCheck): number {
+  if (c.outcome === "PASS") return 1;
+  const ratio = c.metrics?.sloRatio;
+  if (c.outcome !== "FAIL" || typeof ratio !== "number" || !Number.isFinite(ratio)) return 0;
+  return Math.min(1, Math.max(0, 2 - ratio));
+}
+
 function weighted(
   checks: readonly ScoredCheck[],
   weightOf: (c: ScoredCheck) => number,
   bucket: number,
+  creditOf: (c: ScoredCheck) => number = passCredit,
 ): number {
   const applicable = checks.filter((c) => c.outcome !== "SKIPPED");
   if (applicable.length === 0) return bucket;
   const total = applicable.reduce((s, c) => s + weightOf(c), 0);
-  const passed = applicable.filter((c) => c.outcome === "PASS").reduce((s, c) => s + weightOf(c), 0);
-  return total === 0 ? bucket : (bucket * passed) / total;
+  const earned = applicable.reduce((s, c) => s + weightOf(c) * creditOf(c), 0);
+  return total === 0 ? bucket : (bucket * earned) / total;
 }
 
 function scoreFunctional(

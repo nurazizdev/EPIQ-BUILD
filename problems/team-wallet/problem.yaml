@@ -13,6 +13,9 @@ limits:
   boot_seconds: 90
   total_seconds: 1500
   target: { vcpu: 2, memory_gib: 4 }
+# Relative performance SLO (JUDGE_SPEC §7.4): p95 <= max(floor_p95_ms, k × the correct reference's p95
+# on the same runner class, from calibration.yaml). Recalibrate with `epiq problem calibrate`.
+performance: { k: 3, floor_p95_ms: 200, max_error_rate: 0.01 }
 # Functional subtasks are scored all-or-nothing (IOI style). Every subtask needs at least one check.
 subtasks:
   - { id: F1-auth, points: 20 }

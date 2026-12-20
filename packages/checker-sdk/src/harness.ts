@@ -11,7 +11,14 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { CheckError, PreconditionError, createContext, type CheckModule, type PhaseResult } from "./index.ts";
+import {
+  CheckError,
+  PreconditionError,
+  createContext,
+  type CheckModule,
+  type PhaseResult,
+  type Slo,
+} from "./index.ts";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -65,6 +72,8 @@ interface TesterConfig {
   baseUrl: string;
   seed: number;
   headers?: Record<string, string>;
+  /** Per performance-check SLO; only checks with a calibration for this runner class are listed. */
+  slo?: Record<string, Slo>;
 }
 
 const readConfig = (): TesterConfig =>
@@ -112,6 +121,8 @@ async function cmdRun(): Promise<void> {
         ...(r.outcome !== "PASS" && (r.evidence !== undefined || evidence)
           ? { evidence: r.evidence ?? evidence }
           : {}),
+        // Measurements are kept on every outcome: a PASS still reports its p95.
+        ...(r.metrics ? { metrics: r.metrics } : {}),
         durationMs: Math.round(performance.now() - started),
       });
 
@@ -131,6 +142,7 @@ async function cmdRun(): Promise<void> {
       stateDir: values["state-dir"] ?? "/work/state",
       stage: check.meta.stage,
       ...(config.headers ? { headers: config.headers } : {}),
+      slo: config.slo?.[id] ?? null,
     });
     // Security/reliability FAIL means "breach / failure proven". Anything short of an explicit ctx.fail()
     // (failed setup, unexpected response shape, timeout) is INCONCLUSIVE there, never a false breach.

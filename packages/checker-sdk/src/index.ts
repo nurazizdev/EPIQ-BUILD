@@ -30,6 +30,8 @@ export interface CheckMeta {
   pretest?: boolean;
   /** Defaults to [{ run: "run" }]. Actions are performed by the judge between phases. */
   steps?: Step[];
+  /** Judge self-tests only: run on these runner classes, SKIPPED elsewhere (e.g. ["e2b"]). */
+  runners?: string[];
 }
 
 export interface PhaseResult {
@@ -37,6 +39,16 @@ export interface PhaseResult {
   positiveControl?: "PASS" | "FAIL" | "NOT_APPLICABLE";
   message?: string;
   evidence?: unknown;
+  /** Measurements kept on every outcome, e.g. { p95Ms, errorRate, rps }. Flat numbers only. */
+  metrics?: Record<string, number>;
+}
+
+/** A performance check's SLO for this run (JUDGE_SPEC §7.4), derived from the package's calibration. */
+export interface Slo {
+  p95Ms: number;
+  maxErrorRate: number;
+  /** How the limit was derived, for messages, e.g. "3 × reference p95 80 ms on e2b". */
+  basis: string;
 }
 
 export type Phase = (ctx: Ctx) => Promise<PhaseResult | void>;
@@ -68,6 +80,13 @@ export interface Ctx {
   readonly baseUrl: string;
   readonly checkId: string;
   readonly seed: number;
+  /**
+   * Runner-specific headers (e.g. a sandbox traffic token). ctx.request adds them itself. Checks that
+   * drive an external tool (k6, Schemathesis) must pass them on. Never put them in evidence.
+   */
+  readonly headers: Readonly<Record<string, string>>;
+  /** This check's SLO, or null when the package has no calibration for this runner class. */
+  readonly slo: Slo | null;
   /** HTTP request against the target; records evidence. Network errors/timeouts resolve with status 0. */
   request(method: string, path: string, opts?: RequestOptions): Promise<HttpResponse>;
   get(path: string, opts?: RequestOptions): Promise<HttpResponse>;
@@ -120,6 +139,7 @@ export function createContext(opts: {
   stage: Stage;
   /** Sent with every request (runner-specific, e.g. sandbox traffic tokens). Not recorded as evidence. */
   headers?: Record<string, string>;
+  slo?: Slo | null;
 }): {
   ctx: Ctx;
   evidence: EvidenceEntry[];
@@ -180,6 +200,8 @@ export function createContext(opts: {
     baseUrl: opts.baseUrl,
     checkId: opts.checkId,
     seed: opts.seed,
+    headers: Object.freeze({ ...(opts.headers ?? {}) }),
+    slo: opts.slo ?? null,
     request,
     get: (path, o) => request("GET", path, o),
     post: (path, json, o) => request("POST", path, { ...(o ?? {}), ...(json !== undefined ? { json } : {}) }),

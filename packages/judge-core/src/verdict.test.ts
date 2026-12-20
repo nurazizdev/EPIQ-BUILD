@@ -200,4 +200,15 @@ describe("computeScore", () => {
   it("awards full bucket points when a bucket has no applicable checks", () => {
     expect(computeScore([], problem).quality).toBe(10);
   });
+
+  it("scales performance points from full at the SLO to zero at 2x the SLO", () => {
+    const perf = (outcome: Outcome, metrics?: Record<string, number>) =>
+      computeScore([check("P.load.mixed", "performance", outcome, metrics ? { metrics } : {})], problem)
+        .performance;
+    expect(perf("PASS", { p95Ms: 120 })).toBe(5);
+    expect(perf("FAIL", { p95Ms: 300, sloRatio: 1.5 })).toBe(2.5);
+    expect(perf("FAIL", { sloRatio: 2.4 })).toBe(0);
+    expect(perf("FAIL", { errorRate: 0.2 })).toBe(0); // error-rate failure: no latency credit
+    expect(perf("SKIPPED", { p95Ms: 120 })).toBe(5); // no calibration: bucket not applicable
+  });
 });

@@ -1,4 +1,5 @@
 verdict: RELIABILITY_FAILURE
-failing: [R.input.malformed]
+failing: [R.input.malformed, C.contract.openapi]
 note: >
-  Request bodies are assumed to be JSON objects. A body of `null` crashes the handler (destructuring null) and returns 500.
+  Request bodies are assumed to be JSON objects. A body of `null` crashes the handler (destructuring null)
+  and returns 500. The contract fuzzer sends such bodies to every write endpoint and sees the same 500s.

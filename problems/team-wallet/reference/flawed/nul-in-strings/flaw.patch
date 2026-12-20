@@ -1,0 +1,37 @@
+diff --git a/src/server.ts b/src/server.ts
+index 4bac99a..113f38a 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -1,6 +1,6 @@
+ import Fastify from "fastify";
+ import { migrate } from "./db.ts";
+-import { HttpError, badRequest, sendProblem } from "./http.ts";
++import { HttpError, sendProblem } from "./http.ts";
+ import { authRoutes } from "./auth.ts";
+ import { walletRoutes } from "./wallets.ts";
+ import { transferRoutes } from "./transfers.ts";
+@@ -24,24 +24,6 @@ app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, _req,
+ 
+ app.setNotFoundHandler((_req, reply) => sendProblem(reply, 404, "not_found", "route not found"));
+ 
+-// PostgreSQL text can't hold U+0000. Reject it up front (400) instead of failing in the database (500).
+-// Iterative, so a deeply nested body can't overflow the stack.
+-function hasNul(root: unknown): boolean {
+-  const stack: unknown[] = [root];
+-  while (stack.length > 0) {
+-    const v = stack.pop();
+-    if (typeof v === "string") {
+-      if (v.includes("\u0000")) return true;
+-    } else if (typeof v === "object" && v !== null) {
+-      for (const child of Object.values(v)) stack.push(child);
+-    }
+-  }
+-  return false;
+-}
+-app.addHook("preHandler", async (req) => {
+-  if (hasNul(req.body)) throw badRequest("strings must not contain U+0000");
+-});
+-
+ app.get("/health", async () => ({ status: "ok" }));
+ authRoutes(app);
+ walletRoutes(app);

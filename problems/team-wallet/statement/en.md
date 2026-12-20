@@ -75,11 +75,26 @@ develop against what the judge provides.
 
 | Part | Points | How |
 |---|---|---|
+| Contract | — | 30 seconds of generated and malformed requests against every endpoint ([Schemathesis](https://schemathesis.io)). Every response must use a status code, content type and body shape that `openapi.yaml` lists, and no input may cause a `5xx`. A mismatch gives `CONTRACT_VIOLATION`, with a `curl` command that reproduces it. You can run Schemathesis against your app with the same contract locally. |
 | Functional | 40 | Subtasks F1 auth (20), F2 wallets (20), F3 transfers (40), F4 history (20), scaled to 40. A subtask counts only if all of its checks pass. |
 | Security | 30 | Weighted by severity: critical 10, high 6, medium 3, low 1 |
 | Reliability | 15 | Concurrency, idempotency, durability, failure handling |
-| Performance | 5 | Latency and error rate under a mixed load, relative to the reference solution |
+| Performance | 5 | 20 concurrent users for 20 seconds: balance reads, transfers, history pages and logins. p95 latency must stay under max(200 ms, 3 × the reference solution's p95 on the same hardware), and fewer than 1% of requests may fail. Exceeding either gives `PERFORMANCE_LIMIT_EXCEEDED`. Points fall linearly from 5 at the latency limit to 0 at twice the limit. |
 | Quality | 10 | Static analysis, dependency vulnerabilities, secrets in the repository |
+
+**Run the contract check yourself.** Install [Schemathesis](https://schemathesis.io) 4.36, start your app,
+register a user, create two wallets and log in. Then run exactly what the judge runs:
+
+```sh
+SCHEMATHESIS_HOOKS=contract/schemathesis_hooks.py EPIQ_WALLETS=<wallet-id>,<wallet-id> \
+schemathesis run contract/openapi.yaml -u http://localhost:8080 -H "Authorization: Bearer <token>" \
+  -c not_a_server_error,status_code_conformance,content_type_conformance,response_schema_conformance \
+  --phases examples,coverage,fuzzing -n 40 --seed 20261219 --max-time 30 -w 1 --generation-deterministic \
+  --request-timeout 10
+```
+
+The hook gives every request a fresh `Idempotency-Key`. Without it, Schemathesis reuses keys across
+endpoints, and a correct replay looks like a schema violation.
 
 **ACCEPTED** means every blocking check passed: no proven security breach, no reliability failure, no wrong
 behaviour. Otherwise you get the most important failing verdict, for example `SECURITY_BREACH (CWE-639)`.

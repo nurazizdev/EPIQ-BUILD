@@ -1,0 +1,5 @@
+verdict: PERFORMANCE_LIMIT_EXCEEDED
+failing: [P.load.mixed]
+note: >
+  Password hashing moved to scryptSync at 4x the default cost. Every login blocks the event loop for
+  around 150 ms, so under concurrent load every other request queues behind it (a common Node mistake).

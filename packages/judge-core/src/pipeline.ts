@@ -9,6 +9,7 @@ import { posix } from "node:path";
 import {
   CheckMeta,
   CheckResultsFile,
+  type Calibration,
   type CheckResult,
   type CheckStage,
   type ControlAction,
@@ -31,6 +32,7 @@ import {
 } from "./composeProfile.ts";
 import { checkManifest, type SubmissionManifest } from "./intake.ts";
 import { POSTGRES_SERVICE, buildOverlay } from "./overlay.ts";
+import { computeSlos } from "./slo.ts";
 import { computeVerdict } from "./verdict.ts";
 import { JUDGE_VERSION } from "./version.ts";
 
@@ -50,6 +52,10 @@ export interface JudgeRequest {
   /** Local problem `tests/` directory and checker SDK `src/` directory. */
   testsDir: string;
   sdkDir: string;
+  /** Local problem `contract/` directory (OpenAPI etc.), uploaded to /work/contract for contract checks. */
+  contractDir?: string;
+  /** The package's calibration.yaml, for performance SLOs (JUDGE_SPEC §7.4). */
+  calibration?: Calibration;
   runId?: string;
   log?: (line: string) => void;
   /** Dev only: leave sandboxes running after the run. */
@@ -229,8 +235,22 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     const selected = metas
       .filter((m) => req.mode !== "PRETEST" || m.pretest)
       .sort((a, b) => stageRank(a) - stageRank(b) || a.id.localeCompare(b.id));
-    log(`running ${selected.length} checks`);
-    const results = await runChecks({ req, target: tgt, tester, compose, deadline, log }, selected);
+    const runnerClass = req.runner.runnerClass;
+    const elsewhere = (m: CheckMeta) => m.runners !== undefined && !m.runners.includes(runnerClass);
+    log(`running ${selected.filter((m) => !elsewhere(m)).length} checks`);
+    const results = await runChecks(
+      { req, target: tgt, tester, compose, deadline, log },
+      selected.filter((m) => !elsewhere(m)),
+    );
+    for (const m of selected.filter(elsewhere)) {
+      results.set(m.id, {
+        id: m.id,
+        outcome: "SKIPPED",
+        positiveControl: "NOT_APPLICABLE",
+        message: `only meaningful on ${m.runners?.join(", ")}; this run used ${runnerClass}`,
+        durationMs: 0,
+      });
+    }
     checks = selected.map((m) => {
       const r = results.get(m.id) ?? {
         id: m.id,
@@ -245,6 +265,7 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
         positiveControl: r.positiveControl,
         message: r.message,
         ...(r.evidence !== undefined ? { evidence: r.evidence } : {}),
+        ...(r.metrics !== undefined ? { metrics: r.metrics } : {}),
         durationMs: r.durationMs,
       };
     });
@@ -304,10 +325,16 @@ async function setupTester(req: JudgeRequest, runId: string, target: TargetSandb
   const tester = await req.runner.createTester({ runId, target });
   await tester.uploadDir(req.sdkDir, "/work/sdk", { ignore: (p) => p.endsWith(".test.ts") });
   await tester.uploadDir(req.testsDir, "/work/tests");
+  if (req.contractDir) await tester.uploadDir(req.contractDir, "/work/contract");
   await tester.writeFile("/work/package.json", JSON.stringify({ type: "module", private: true }));
   await tester.writeFile(
     "/work/config.json",
-    JSON.stringify({ baseUrl: target.appUrl, seed: randomInt(1, 2 ** 31), headers: target.appHeaders }),
+    JSON.stringify({
+      baseUrl: target.appUrl,
+      seed: randomInt(1, 2 ** 31),
+      headers: target.appHeaders,
+      slo: computeSlos(req.problem, req.calibration, req.runner.runnerClass),
+    }),
   );
   return tester;
 }

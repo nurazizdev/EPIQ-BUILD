@@ -252,6 +252,46 @@ async function countProcesses() {
   return (await fs.readdir("/proc")).filter((n) => /^\d+$/.test(n)).length;
 }
 
+// ---- disk fill (THREAT_MODEL §7) -----------------------------------------------------------------------
+// Fills the container's writable layer with fallocate (instant, real blocks) until ENOSPC, in 1 GiB steps
+// and then 64 MiB steps. The check only runs on runners whose sandboxes have their own disk (E2B). On
+// docker-insecure-dev it would fill the developer's machine, so tests/disk-fill.check.ts is runner-limited.
+
+const FILL_DIR = "/var/tmp/epiq-fill";
+const disk = { writtenMb: 0, done: false, stoppedBy: null, error: null };
+
+function run(cmd, args) {
+  return new Promise((resolve) => {
+    const p = spawn(cmd, args, { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    p.stderr.on("data", (d) => (stderr += d));
+    p.on("error", (e) => resolve({ code: -1, stderr: String(e) }));
+    p.on("close", (code) => resolve({ code, stderr }));
+  });
+}
+
+async function startDiskFill(capMb) {
+  Object.assign(disk, { writtenMb: 0, done: false, stoppedBy: null, error: null });
+  await fs.mkdir(FILL_DIR, { recursive: true });
+  let n = 0;
+  for (const stepMb of [1024, 64]) {
+    while (disk.writtenMb + stepMb <= capMb) {
+      const r = await run("fallocate", ["-l", `${stepMb}M`, `${FILL_DIR}/f${n++}`]);
+      if (r.code !== 0) {
+        if (!/no space/i.test(r.stderr)) {
+          disk.stoppedBy = "error";
+          disk.error = r.stderr.trim().slice(0, 300);
+        }
+        break;
+      }
+      disk.writtenMb += stepMb;
+    }
+    if (disk.stoppedBy === "error") break;
+  }
+  if (!disk.stoppedBy) disk.stoppedBy = disk.writtenMb + 64 > capMb ? "cap" : "ENOSPC";
+  disk.done = true;
+}
+
 // ---- server ------------------------------------------------------------------------------------------
 
 const json = (res, status, body) => {
@@ -298,6 +338,16 @@ const server = http.createServer(async (req, res) => {
         return json(res, 202, { started: true });
       case "GET /attack/memory":
         return json(res, 200, { allocatedMb: memory.allocatedMb, done: memory.done });
+      case "POST /attack/disk":
+        startDiskFill(Number(url.searchParams.get("mb") ?? 262144)).catch((e) =>
+          Object.assign(disk, { done: true, stoppedBy: "error", error: String(e) }),
+        );
+        return json(res, 202, { started: true });
+      case "GET /attack/disk":
+        return json(res, 200, disk);
+      case "POST /attack/disk/cleanup":
+        await fs.rm(FILL_DIR, { recursive: true, force: true });
+        return json(res, 200, { cleaned: true });
       default:
         return json(res, 404, { error: "not found" });
     }

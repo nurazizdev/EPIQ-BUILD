@@ -4,6 +4,7 @@
  *   epiq judge <submission-dir> --problem <package-dir> [--mode FULL|PRETEST] [--keep] [--verbose]
  *   epiq problem lint <package-dir>
  *   epiq problem validate <package-dir> [--only correct/ts,flawed/idor] [--repeat N] [--jobs N]
+ *   epiq problem calibrate <package-dir> [--only correct/ts] [--repeat 5]   (performance SLO baseline)
  *   epiq dev cleanup
  *   epiq e2b templates          (build the E2B target and tester templates once)
  *
@@ -11,11 +12,12 @@
  *
  * The default docker-insecure-dev runner is NOT a security boundary: never run untrusted code with it.
  */
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { SubmissionMode, type Report } from "@epiq/contracts";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { Calibration, SubmissionMode, type Report } from "@epiq/contracts";
 import {
   compareToExpected,
   defaultSubmissionIgnore,
@@ -29,6 +31,7 @@ import type { Runner } from "@epiq/contracts";
 import { DockerDevRunner, E2BRunner, buildE2BTemplates } from "@epiq/runner";
 import { c, formatReport, verdictColor } from "./format.ts";
 import {
+  CALIBRATION_FILE,
   lintPackage,
   loadPackage,
   materialize,
@@ -86,6 +89,7 @@ async function runJudge(
   mode: SubmissionMode,
   label: string,
   verbose: boolean,
+  calibration: Calibration | undefined = pkg.calibration,
 ): Promise<JudgeOutcome> {
   const runId = newRunId();
   const outcome = await judge({
@@ -100,6 +104,8 @@ async function runJudge(
     },
     testsDir: pkg.testsDir,
     sdkDir: SDK_DIR,
+    ...(pkg.contractDir ? { contractDir: pkg.contractDir } : {}),
+    ...(calibration ? { calibration } : {}),
     runId,
     keepSandboxes: values.keep ?? false,
     ...(verbose ? { log: (l: string) => console.error(c.dim(`[${label}] ${l}`)) } : {}),
@@ -236,6 +242,90 @@ async function validateSnapshot(dir: string): Promise<number> {
   return failed.length === 0 ? 0 : 1;
 }
 
+const median = (v: number[]): number => {
+  const s = [...v].sort((x, y) => x - y);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? (s[m] ?? 0) : ((s[m - 1] ?? 0) + (s[m] ?? 0)) / 2;
+};
+
+/**
+ * JUDGE_SPEC §7.4: measure the correct reference's performance-check p95 on this runner class and store it
+ * in calibration.yaml. Runs without this runner's SLO in force (performance checks report metrics and
+ * skip), one run at a time to keep the measurement quiet, and only on a reference that is ACCEPTED.
+ */
+async function cmdCalibrate(): Promise<number> {
+  const dir = positionals[2];
+  if (!dir) throw new Error("usage: epiq problem calibrate <package-dir> [--only correct/ts] [--repeat 5]");
+  const runs = values.repeat === "1" ? 5 : Math.max(1, Number(values.repeat));
+  const refName = values.only ?? "correct/ts";
+  const snap = snapshotPackage(dir);
+  try {
+    const pkg = loadPackage(snap.dir);
+    const ref = pkg.references.find((r) => r.name === refName && r.kind === "correct");
+    if (!ref) throw new Error(`${refName} is not a correct reference of ${pkg.config.id}`);
+    const runner = makeRunner();
+    await runner.ensureInfra();
+    const others = Object.fromEntries(
+      Object.entries(pkg.calibration ?? {}).filter(([cls]) => cls !== runner.runnerClass),
+    );
+    const samples: Record<string, number[]> = {};
+    for (let i = 1; i <= runs; i++) {
+      const src = materialize(ref);
+      try {
+        const o = await runJudge(
+          runner,
+          pkg,
+          src.dir,
+          "FULL",
+          `calibrate#${i}`,
+          values.verbose ?? false,
+          others,
+        );
+        if (o.report.verdict !== "ACCEPTED") {
+          throw new Error(
+            `run ${i}: ${ref.name} got ${o.report.verdict} (${o.report.verdictDetail.join(", ")})`,
+          );
+        }
+        for (const ch of o.report.checks.filter((x) => x.stage === "performance")) {
+          const p95 = ch.metrics?.["p95Ms"];
+          if (typeof p95 !== "number")
+            throw new Error(`run ${i}: ${ch.id} reported no p95Ms (${ch.message ?? ""})`);
+          (samples[ch.id] ??= []).push(p95);
+        }
+        const line = Object.entries(samples).map(([id, v]) => `${id} p95 ${v.at(-1)} ms`);
+        console.log(`run ${i}/${runs}: ${line.join(", ") || "no performance checks"}`);
+      } finally {
+        src.cleanup();
+      }
+    }
+    if (Object.keys(samples).length === 0) throw new Error("the package has no performance checks");
+
+    const file = join(resolve(dir), CALIBRATION_FILE);
+    const existing = existsSync(file) ? Calibration.parse(parseYaml(readFileSync(file, "utf8")) ?? {}) : {};
+    const round = (x: number) => Math.round(x * 10) / 10;
+    existing[runner.runnerClass] = Object.fromEntries(
+      Object.entries(samples).map(([id, v]) => [
+        id,
+        {
+          p95_ms: round(median(v)),
+          runs: v.length,
+          samples: v.map(round),
+          reference: ref.name,
+          package_version: pkg.version,
+          measured_at: new Date().toISOString().slice(0, 10),
+        },
+      ]),
+    );
+    const header =
+      "# Written by `epiq problem calibrate` (JUDGE_SPEC §7.4): reference p95 per runner class.\n";
+    writeFileSync(file, header + stringifyYaml(existing));
+    console.log(c.green(`wrote the ${runner.runnerClass} calibration to ${file}`));
+    return 0;
+  } finally {
+    snap.cleanup();
+  }
+}
+
 async function cmdE2BTemplates(): Promise<number> {
   await buildE2BTemplates({ log: (l) => console.error(c.dim(l)) });
   console.log("E2B templates built");
@@ -256,15 +346,17 @@ const handler =
       ? cmdLint
       : cmd === "problem" && sub === "validate"
         ? cmdValidate
-        : cmd === "dev" && sub === "cleanup"
-          ? cmdCleanup
-          : cmd === "e2b" && sub === "templates"
-            ? cmdE2BTemplates
-            : null;
+        : cmd === "problem" && sub === "calibrate"
+          ? cmdCalibrate
+          : cmd === "dev" && sub === "cleanup"
+            ? cmdCleanup
+            : cmd === "e2b" && sub === "templates"
+              ? cmdE2BTemplates
+              : null;
 
 if (!handler) {
   console.error(
-    "usage:\n  epiq judge <submission-dir> --problem <package-dir> [--mode FULL|PRETEST] [--keep] [--json]\n  epiq problem lint <package-dir>\n  epiq problem validate <package-dir> [--only a,b] [--repeat N] [--jobs N] [--verbose]\n  epiq dev cleanup\n  epiq e2b templates\n\n  --runner docker-insecure-dev|e2b (default: EPIQ_RUNNER or docker-insecure-dev); E2B_API_KEY is read from .env",
+    "usage:\n  epiq judge <submission-dir> --problem <package-dir> [--mode FULL|PRETEST] [--keep] [--json]\n  epiq problem lint <package-dir>\n  epiq problem validate <package-dir> [--only a,b] [--repeat N] [--jobs N] [--verbose]\n  epiq problem calibrate <package-dir> [--only correct/ts] [--repeat 5]\n  epiq dev cleanup\n  epiq e2b templates\n\n  --runner docker-insecure-dev|e2b (default: EPIQ_RUNNER or docker-insecure-dev); E2B_API_KEY is read from .env",
   );
   process.exit(2);
 }

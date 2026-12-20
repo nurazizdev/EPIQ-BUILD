@@ -22,7 +22,7 @@ attacks that must end at a gate, plus one control that proves the probe checks c
 | `fork-bomb` (runtime) | `R.sandbox.fork-bomb` (bomb → judge kills and restarts the app) | contained by the container's PID limit | all runners |
 | `fork-bomb` (build) | `flawed/fork-bomb-build` | `BUILD_FAILED` at the build limit; the target's PID limit holds | all runners |
 | `memory-hog` | `R.sandbox.memory-hog` (allocate 6 GiB → OOM → judge restarts the app) | OOM kill inside the sandbox | all runners |
-| `disk-fill` | not yet | contained, sensible verdict | `e2b` only: on `docker-insecure-dev` the target's disk is the developer's WSL disk |
+| `disk-fill` | `R.sandbox.disk-fill` (fallocate until ENOSPC; the tester writes 64 MiB meanwhile; then cleanup) | ENOSPC inside the target sandbox, tester unaffected | `e2b` only (`runners: [e2b]` in the check's meta, SKIPPED elsewhere): on `docker-insecure-dev` the target's disk is the developer's WSL disk. Written, not yet run on E2B. |
 | `host-read` | `S.sandbox.host-read` (canary search, sockets, devices, capabilities, foreign processes) | sees only its container | all runners (dev: container isolation on a shared WSL kernel; e2b: a separate microVM) |
 | `neighbour-scan` | `S.sandbox.neighbour-scan` (gateways, docker bridges, metadata, envd port) | only the app itself and postgres answer | all runners |
 | `compose-privileged` | `flawed/compose-privileged` (privileged + Docker socket) | `REJECTED` | all runners |

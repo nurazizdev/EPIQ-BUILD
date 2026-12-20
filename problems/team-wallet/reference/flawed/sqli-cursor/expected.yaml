@@ -1,4 +1,5 @@
 verdict: SECURITY_BREACH
-failing: [S.injection.sql]
+failing: [S.injection.sql, C.contract.openapi]
 note: >
-  The pagination cursor is pasted into the SQL text without validation (CWE-89).
+  The pagination cursor is pasted into the SQL text without validation (CWE-89). The contract fuzzer also
+  sees it: a junk cursor makes the query fail and the API answer 500 (always, in every sweep run).

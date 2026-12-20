@@ -297,6 +297,18 @@ export async function buildE2BTemplates(
     .aptInstall(["docker.io", "docker-compose-v2", "wget", "ca-certificates"])
     .runCmd("mkdir -p /work", { user: "root" });
   await Template.build(target, E2B_TARGET_TEMPLATE, { apiKey, cpuCount: 2, memoryMB: 4096, onBuildLogs });
-  const tester = Template().fromNodeImage("24").runCmd("mkdir -p /work/out /work/state", { user: "root" });
+  // Same tools as tester-image/Dockerfile: k6 (stage 5a) and Schemathesis (stage 3a), same versions.
+  // SPIKE: the k6 release asset name follows the v0/v1 pattern; confirm it for v2.
+  const tester = Template()
+    .fromNodeImage("24")
+    .aptInstall(["python3", "python3-pip", "curl", "ca-certificates"])
+    .runCmd(
+      [
+        "pip install --no-cache-dir --break-system-packages schemathesis==4.36.4",
+        "curl -fsSL https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz | tar -xz --strip-components=1 -C /usr/local/bin k6-v2.4.0-linux-amd64/k6",
+        "mkdir -p /work/out /work/state",
+      ],
+      { user: "root" },
+    );
   await Template.build(tester, E2B_TESTER_TEMPLATE, { apiKey, cpuCount: 2, memoryMB: 4096, onBuildLogs });
 }

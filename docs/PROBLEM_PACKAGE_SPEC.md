@@ -13,10 +13,12 @@
 ```text
 team-wallet/
 ├── problem.yaml                 # metadata, limits, scoring, SLOs, services
+├── calibration.yaml             # written by `epiq problem calibrate`; not part of the package hash
 ├── statement/
 │   ├── en.md  uz.md  ru.md      # en is canonical; uz/ru may lag but are required for publishing
 ├── contract/
 │   ├── openapi.yaml             # public API contract (OpenAPI 3.1)
+│   ├── schemathesis_hooks.py    # public: the hook the contract stage runs, so contestants can run it too
 │   ├── ui-contract.yaml         # full-stack problems only
 │   └── compose.dev.yaml         # public: local backing services matching the judge's
 ├── tests/
@@ -24,7 +26,8 @@ team-wallet/
 │   ├── functional/              # hidden, grouped into subtasks
 │   ├── security/                # hidden exploit pairs (positive control + attack)
 │   ├── reliability/             # hidden: races, idempotency, durability, faults
-│   └── load/                    # k6 workload profile
+│   ├── contract/                # Schemathesis run against contract/openapi.yaml (stage 3a)
+│   └── performance/             # k6 workload profile + the check that judges it (stage 5a)
 ├── change_requests/
 │   └── cr1/ statement/{en,uz,ru}.md  openapi.patch.yaml  tests/
 ├── reference/
@@ -63,9 +66,9 @@ subtasks:
   - { id: F2-wallets,   points: 10, checks: "functional/wallets/*" }
   - { id: F3-transfers, points: 15, checks: "functional/transfers/*" }
   - { id: F4-history,   points: 5,  checks: "functional/history/*" }
-slo:
-  workload: tests/load/mixed.js
-  p95_ms: { floor: 300, reference_multiplier: 3 }
+performance:                   # relative SLO, JUDGE_SPEC §7.4; all three default to these values
+  k: 3                         # p95 limit = max(floor_p95_ms, k × calibrated reference p95)
+  floor_p95_ms: 200
   max_error_rate: 0.01
 pretest:                       # which checks run in PRETEST mode
   include: ["public/*", "functional/auth/*", "functional/transfers/basic-*", "security/smoke-*"]
@@ -140,12 +143,15 @@ export default {
 
 - **Steps.** `steps` defaults to `[{ run: "run" }]`. A step is either a phase of the check or a **judge action** performed between phases: `kill_app` (SIGKILL), `restart_app` (start, wait for `/health`), `pause_db`, `unpause_db`, `dump_db` (writes `db_dump.sql`, read with `ctx.artifact()`). The tester has **no control power**: there is no control endpoint, and actions run only where the package declares them. The last step must be a phase. The judge restores anything a check left disturbed (paused database, killed app) before the next check.
 - **Order.** Single-phase checks run first in stage order (one harness process per stage). Checks with actions run afterwards, one at a time.
+- **Runner-limited checks.** `runners: [e2b]` in `meta` runs a check only on those runner classes. Elsewhere it is `SKIPPED` with a reason. This is for judge self-tests whose property only exists on some runners (a per-sandbox disk quota, for example). `lint` warns when a check uses it.
 - **Outcomes.** A phase returns `ctx.pass()`, `ctx.fail(msg)`, `ctx.inconclusive(msg)`, `ctx.skip(msg)` or nothing (= continue, or PASS in the final phase). `ctx.precondition(cond, msg)` asserts a setup step or positive control. `ctx.judgeError(msg)` reports a judge-side problem (`ERROR`).
   - **Security and reliability checks:** `FAIL` means the breach or failure was *proven* by an explicit `ctx.fail()`. A failed precondition, an unexpected exception or a timeout is `INCONCLUSIVE` (the feature is broken, so the property can't be judged). It is never "secure" and maps to `WRONG_BEHAVIOR` when blocking.
   - **Functional checks:** the same situations are `FAIL`.
 - **Imports.** Check files may import `node:` builtins and files under `tests/`; anything from the SDK must be `import type`. `epiq problem lint` enforces this.
 - **Rules.** Checkers create their own users with random names (`ctx.rand`), never assume an empty database, never depend on another check, and finish each phase within 120 s.
-- **Context.** `ctx.request/get/post` record evidence (the last 40 requests, bodies clipped). Network errors resolve with status 0. Other helpers: `ctx.parallel(n, fn)` (barrier start for races), `ctx.sleep`, `ctx.state`, `ctx.artifact`, `ctx.seed`. Runner-specific headers, such as E2B's traffic token, are added to every request automatically.
+- **Context.** `ctx.request/get/post` record evidence (the last 40 requests, bodies clipped). Network errors resolve with status 0. Other helpers: `ctx.parallel(n, fn)` (barrier start for races), `ctx.sleep`, `ctx.state`, `ctx.artifact`, `ctx.seed`. Runner-specific headers, such as E2B's traffic token, are added to every request automatically. Checks that drive an external tool (k6, Schemathesis) pass `ctx.headers` to it themselves.
+- **Tools in the tester.** Node 24, k6 and Schemathesis, at the versions pinned in `tester-image/Dockerfile` (the E2B tester template installs the same ones). Checks call them with `node:child_process`.
+- **Performance checks.** `ctx.slo` is `{ p95Ms, maxErrorRate, basis }` for the running check, or `null` when the package has no calibration for this runner class. In that case the check should `skip` and still report what it measured. A phase result may carry `metrics` (a flat map of numbers, e.g. `p95Ms`, `errorRate`, `rps`). Metrics are kept on every outcome, including `PASS`.
 
 **Harness process contract** (what the judge runs in the tester):
 
@@ -156,7 +162,7 @@ node harness.ts run    --tests /work/tests --config /work/config.json \
                        --ids A,B --phase <name> --final 0|1 --out /work/out/<n>.json
 ```
 
-`config.json` is `{ "baseUrl": "…", "seed": 1234, "headers": { … } }`. Results follow `epiq/check-results@1`:
+`config.json` is `{ "baseUrl": "…", "seed": 1234, "headers": { … }, "slo": { "<check id>": { "p95Ms": 240, "maxErrorRate": 0.01, "basis": "…" } } }`. `slo` only lists performance checks that have a calibration. Results follow `epiq/check-results@1`:
 
 ```json
 {
@@ -178,7 +184,7 @@ A package can be **published** only if all of these pass:
 2. `reference/correct/*` is `ACCEPTED` in **10 out of 10** runs with **zero flaky checks**.
 3. Every `reference/flawed/*` gets **exactly** the verdict in its `expected.yaml`. The expected failing check ids must fail, and **no other blocking check may fail** (otherwise the flawed reference is testing the wrong thing).
 4. The `correct-cr1` reference passes CR1, and `flawed/cr1-regression` gets `REGRESSION`.
-5. The SLO is calibrated: the correct reference's p95 is measured on the target runner class, and the result is stored.
+5. The SLO is calibrated: the correct reference's p95 is measured on the target runner class, and the result is stored. As implemented: `epiq problem calibrate <pkg> [--runner R] [--repeat 5]` judges `correct/ts` (or `--only <ref>`) 5 times with no SLO in force. It requires `ACCEPTED`, takes the median of each performance check's `p95Ms`, and writes `calibration.yaml` keyed by runner class, then check id, with the samples, package version and date. A runner class is never judged against another class's numbers. `calibration.yaml` is excluded from the package hash, so calibrating doesn't create a new version. Every entry records the package version it was measured on, and `epiq problem lint` / `validate` warn when that differs from the current one. Recalibrate whenever a check or the workload changes.
 6. Statements exist in en, uz and ru, and the editorial exists.
 7. **Coverage report:** every ASVS requirement the problem claims to test is covered by at least one check.
 

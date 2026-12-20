@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
-import { CheckMeta, ExpectedOutcome, ProblemConfig } from "@epiq/contracts";
+import { Calibration, CheckMeta, ExpectedOutcome, ProblemConfig } from "@epiq/contracts";
 
 export interface Reference {
   /** e.g. "correct/ts", "flawed/idor" */
@@ -26,8 +26,15 @@ export interface ProblemPackage {
   config: ProblemConfig;
   version: string;
   testsDir: string;
+  /** contract/ (OpenAPI etc.), if the package has one. */
+  contractDir?: string;
+  /** calibration.yaml: reference p95 per runner class for performance checks. */
+  calibration?: Calibration;
   references: Reference[];
 }
+
+/** Written by `epiq problem calibrate`; excluded from the version hash so writing it cannot make it stale. */
+export const CALIBRATION_FILE = "calibration.yaml";
 
 const SKIP_DIRS = new Set(["node_modules", ".git", ".epiq", "__pycache__", ".venv"]);
 
@@ -46,6 +53,7 @@ function walk(dir: string): string[] {
 export function packageVersion(dir: string): string {
   const h = createHash("sha256");
   for (const file of walk(dir)) {
+    if (relative(dir, file) === CALIBRATION_FILE) continue;
     h.update(relative(dir, file).split(sep).join("/"));
     h.update("\0");
     h.update(readFileSync(file));
@@ -98,7 +106,19 @@ export function loadPackage(pkgDir: string): ProblemPackage {
     }
   }
 
-  return { dir, config, version: packageVersion(dir), testsDir: join(dir, "tests"), references };
+  const calibrationFile = join(dir, CALIBRATION_FILE);
+  const contractDir = join(dir, "contract");
+  return {
+    dir,
+    config,
+    version: packageVersion(dir),
+    testsDir: join(dir, "tests"),
+    ...(existsSync(contractDir) ? { contractDir } : {}),
+    ...(existsSync(calibrationFile)
+      ? { calibration: Calibration.parse(parse(readFileSync(calibrationFile, "utf8")) ?? {}) }
+      : {}),
+    references,
+  };
 }
 
 /** A directory holding the reference's source; patched references are materialized into a temp dir. */
@@ -169,6 +189,10 @@ export async function lintPackage(pkg: ProblemPackage): Promise<LintResult> {
     if (seen.has(meta.id))
       errors.push(`${rel}: duplicate check id ${meta.id} (also in ${seen.get(meta.id)})`);
     seen.set(meta.id, rel);
+    if (meta.runners)
+      warnings.push(
+        `${meta.id}: only runs on ${meta.runners.join(", ")} (SKIPPED elsewhere); meant for judge self-tests`,
+      );
     for (const step of meta.steps) {
       if ("run" in step && typeof mod.default?.phases?.[step.run] !== "function")
         errors.push(`${rel}: steps reference missing phase "${step.run}"`);
@@ -222,6 +246,22 @@ export async function lintPackage(pkg: ProblemPackage): Promise<LintResult> {
     warnings.push(
       `checks no flawed reference trips (detection unproven): ${unproven.map((c) => c.id).join(", ")}`,
     );
+  }
+
+  // Performance SLOs are relative to a calibration (JUDGE_SPEC §7.4). Without one the checks skip.
+  const perf = checks.filter((c) => c.stage === "performance");
+  if (perf.length > 0 && !pkg.calibration)
+    warnings.push(`no ${CALIBRATION_FILE}: performance checks skip until \`epiq problem calibrate\` runs`);
+  for (const [runnerClass, entries] of Object.entries(pkg.calibration ?? {})) {
+    for (const [id, entry] of Object.entries(entries)) {
+      if (!ids.has(id))
+        warnings.push(`${CALIBRATION_FILE}: ${runnerClass}/${id} is not a check in this package`);
+      else if (entry.package_version !== pkg.version)
+        warnings.push(
+          `${CALIBRATION_FILE}: ${runnerClass}/${id} was measured on package ${entry.package_version}, ` +
+            `now ${pkg.version}; recalibrate if the workload or the app under test changed`,
+        );
+    }
   }
   return { errors, warnings, checks };
 }

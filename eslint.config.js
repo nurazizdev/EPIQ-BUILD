@@ -27,6 +27,14 @@ export default tseslint.config(
     },
   },
   {
+    // k6 scripts run in k6's JavaScript runtime, which provides these globals.
+    files: ["**/*.k6.js"],
+    languageOptions: {
+      sourceType: "module",
+      globals: { __ENV: "readonly", __VU: "readonly", __ITER: "readonly", open: "readonly" },
+    },
+  },
+  {
     // The checker SDK runs standalone inside the tester sandbox: it must not import workspace packages.
     files: ["packages/checker-sdk/**/*.ts"],
     rules: {

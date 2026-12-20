@@ -1,0 +1,6 @@
+verdict: CONTRACT_VIOLATION
+failing: [C.contract.openapi]
+note: >
+  Strings from request bodies go to PostgreSQL unchecked. A U+0000 in a username or wallet name makes
+  the database reject the query and the API answer 500. Only the contract fuzzer sends such input,
+  which proves stage 3a detects real robustness bugs (this was a real bug in correct/ts).
