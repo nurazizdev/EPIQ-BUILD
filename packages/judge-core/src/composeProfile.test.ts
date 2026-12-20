@@ -565,6 +565,123 @@ describe("checkDockerfileBaseImages", () => {
     const errs = checkDockerfileBaseImages("ARG B=x\nFROM evil/miner:latest\nFROM ${B}\n");
     expect(errs).toHaveLength(2);
   });
+
+  it.each([
+    [
+      "multi-stage builds with names, indexes, cache mounts and stage mounts",
+      "FROM --platform=$BUILDPLATFORM node:24-alpine AS Build\nRUN x\nFROM node:24-alpine\n" +
+        "COPY --from=build /a /b\nCOPY --from=0 /a /b\nCOPY --link --chown=1000 src/ /app/\n" +
+        "RUN --mount=type=cache,target=/root/.npm --mount=type=bind,from=build,source=/a,target=/a true\n",
+    ],
+    [
+      "continuations with trailing blanks, comments and blank lines inside",
+      'FROM node:24-alpine\r\nRUN apk add \\  \r\n# a comment\r\n\r\n    curl \\\r\n    git\r\nENV A=1 B="two words"\r\n',
+    ],
+    [
+      "heredocs, whose bodies are not instructions",
+      "FROM python:3.13-slim\nRUN python3 <<EOF\nfrom os import path\nFROM evil/miner\nEOF\n" +
+        "RUN <<-EOT bash\n\tset -e\n\techo hi\n\tEOT\nCOPY <<'CONF' /etc/app.conf\nkey=value\nCONF\nCMD [\"python\"]\n",
+    ],
+    [
+      "a comment that is not a directive",
+      "# Build the app\nFROM node:24-alpine\n# syntax=late is just a comment\n",
+    ],
+  ])("accepts %s", (_, dockerfile) => expect(checkDockerfileBaseImages(dockerfile)).toEqual([]));
+
+  it.each([
+    // F19's four payloads.
+    [
+      "COPY --from an image",
+      "FROM node:24-alpine\nCOPY --from=attacker/miner:latest / /\n",
+      /not an earlier build stage/,
+    ],
+    [
+      "RUN --mount from an image",
+      "FROM node:24-alpine\nRUN --mount=type=bind,from=attacker/tools:latest,target=/t /t/run\n",
+      /not an earlier build stage/,
+    ],
+    [
+      "an escape directive",
+      "# escape=`\nFROM node:24-alpine\nRUN echo hi \\\nFROM attacker/miner:latest\n",
+      /parser directives/,
+    ],
+    ["a syntax directive", "# syntax=attacker/frontend:latest\nFROM node:24-alpine\n", /parser directives/],
+    // Variants.
+    ["a compact syntax directive", "#SYNTAX=docker/dockerfile:1\nFROM node:24-alpine\n", /parser directives/],
+    ["a check directive", "# check=skip=all\nFROM node:24-alpine\n", /parser directives/],
+    ["a // syntax directive", "// syntax=attacker/frontend\nFROM node:24-alpine\n", /parser directives/],
+    [
+      "a directive after a blank line",
+      "\n  # syntax = attacker/frontend\nFROM node:24-alpine\n",
+      /parser directives/,
+    ],
+    ["a directive after a BOM", "﻿# syntax=attacker/frontend\nFROM node:24-alpine\n", /parser directives/],
+    [
+      "a FROM hidden behind a comment ending in a backslash",
+      "FROM node:24-alpine\n# x \\\nFROM attacker/miner\n",
+      /attacker\/miner: base image is not on the allowlist/,
+    ],
+    [
+      "a --from split across a continuation",
+      "FROM node:24-alpine AS a\nFROM node:24-alpine\nCOPY --fr\\\nom=attacker/miner / /\n",
+      /not an earlier build stage/,
+    ],
+    [
+      "a continuation that skips comments and blank lines",
+      "FROM node:24-alpine\nRUN echo \\\n# comment\n\n  hi\nFROM evil/x\n",
+      /evil\/x: base image/,
+    ],
+    [
+      "lowercase instructions and flags",
+      "from node:24-alpine\ncopy --FROM=evil/x / /\n",
+      /not an earlier build stage/,
+    ],
+    ["a quoted --from", 'FROM node:24-alpine\nCOPY --from="evil/x" / /\n', /not an earlier build stage/],
+    [
+      "a quoted mount with an uppercase key",
+      'FROM node:24-alpine\nRUN --mount="type=bind,FROM=evil/x,target=/t" true\n',
+      /not an earlier build stage/,
+    ],
+    [
+      "a --from of the current stage",
+      "FROM node:24-alpine AS a\nCOPY --from=a / /\n",
+      /not an earlier build stage/,
+    ],
+    [
+      "a --from index of the current stage",
+      "FROM node:24-alpine\nCOPY --from=0 / /\n",
+      /not an earlier build stage/,
+    ],
+    [
+      "a --from of a later stage",
+      "FROM node:24-alpine\nCOPY --from=1 / /\nFROM node:24-alpine\n",
+      /not an earlier build stage/,
+    ],
+    [
+      "a --from with a variable",
+      "FROM node:24-alpine\nARG S\nCOPY --from=${S} / /\n",
+      /not an earlier build stage/,
+    ],
+    ["ADD from a URL", "FROM node:24-alpine\nADD https://example.com/x.tgz /x\n", /ADD from a URL/],
+    ["ADD from git", "FROM node:24-alpine\nADD git@github.com:a/b.git /src\n", /ADD from a URL/],
+    ["ONBUILD", "FROM node:24-alpine\nONBUILD COPY --from=evil/x / /\n", /ONBUILD/],
+    ["an unknown instruction", "FROM node:24-alpine\nFOO bar\n", /unknown instruction/],
+    // BuildKit trims with Go's unicode.IsSpace: U+0085 is whitespace to it, U+FEFF is not.
+    ["an instruction after U+0085", "FROM node:24-alpine\n\u0085COPY --from=evil/x / /\n", /not an earlier/],
+    ["an instruction after U+FEFF", "FROM node:24-alpine\n﻿COPY . .\n", /unknown instruction/],
+    ["a FROM flag other than --platform", "FROM --network=host node:24-alpine\n", /FROM flag/],
+    ["a malformed FROM", "FROM node:24-alpine AS a b\n", /malformed FROM/],
+    [
+      "a quoted heredoc marker (not a heredoc)",
+      'FROM node:24-alpine\nRUN echo "<<EOF"\nCOPY --from=evil/x / /\nEOF\n',
+      /not an earlier build stage/,
+    ],
+    ["an unterminated heredoc", "FROM node:24-alpine\nRUN <<EOF\necho hi\n", /never closed/],
+    ["ENV with the reserved prefix", "FROM node:24-alpine\nENV EPIQ_RUN_ID=x\n", /reserved EPIQ_ prefix/],
+    ["no FROM", "RUN true\n", /no FROM/],
+  ])("rejects %s", (_, dockerfile, pattern) => {
+    expect(checkDockerfileBaseImages(dockerfile).join("\n")).toMatch(pattern);
+  });
 });
 
 describe("buildOverlay", () => {

@@ -570,24 +570,258 @@ export const BASE_IMAGE_ALLOWLIST: readonly RegExp[] = [
   /^scratch$/,
 ];
 
+const DOCKERFILE_INSTRUCTIONS = new Set([
+  "add",
+  "arg",
+  "cmd",
+  "copy",
+  "entrypoint",
+  "env",
+  "expose",
+  "from",
+  "healthcheck",
+  "label",
+  "maintainer",
+  "onbuild",
+  "run",
+  "shell",
+  "stopsignal",
+  "user",
+  "volume",
+  "workdir",
+]);
+/** Go's unicode.IsSpace, which BuildKit uses to trim lines (JavaScript's \s differs at U+0085 and U+FEFF). */
+const GO_SPACE = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+const LEADING_SPACE = new RegExp(`^[${GO_SPACE}]+`);
+const TRAILING_SPACE = new RegExp(`[${GO_SPACE}]+$`);
+/** Any whitespace either language knows: splitting on more characters only finds more flags to check. */
+const ANY_SPACE = new RegExp(`[${GO_SPACE}\\s]`);
+/** BuildKit's line continuation (the escape character is always `\`: `# escape=` is rejected). */
+const CONTINUATION = /\\[ \t]*$/;
+/**
+ * A parser directive, or anything that looks like one (`# syntax=`, `# escape=`, `# check=`, and the
+ * `// syntax=` form BuildKit also detects). A superset of BuildKit's own rule on purpose.
+ */
+const PARSER_DIRECTIVE = new RegExp(
+  `^[${GO_SPACE}\\s]*(?:#|//)[${GO_SPACE}\\s]*[A-Za-z][\\w-]*[${GO_SPACE}\\s]*=`,
+);
+/** BuildKit's heredoc word (parser.go reHeredoc), on a word with its quotes kept. */
+const HEREDOC_WORD = /^(\d*)<<(-?)([^<]+)$/;
+/** Lines inside a heredoc body that would pull from another image if they were instructions. */
+const SUSPICIOUS_HEREDOC_LINE = /^\s*(?:copy|add|run|onbuild)\s.*--(?:from|mount)/i;
+const STAGE_NAME = /^[a-z][a-z0-9._-]*$/i;
+
+const lineStart = (l: string) => l.replace(LEADING_SPACE, "");
+const isBlankLine = (l: string) => lineStart(l) === "";
+const isCommentLine = (l: string) => lineStart(l).startsWith("#");
+const unquote = (s: string) => s.replace(/["'\\]/g, "");
+
+interface DockerInstruction {
+  line: number;
+  /** Lowercase instruction name. */
+  keyword: string;
+  args: string;
+}
+
+/**
+ * Split `s` into shell words, keeping quotes and escapes as written (BuildKit's lexer with RawQuotes and
+ * RawEscapes). Returns null on an unterminated quote.
+ */
+function shellWords(s: string, isSpace: (ch: string) => boolean): string[] | null {
+  const words: string[] = [];
+  let cur = "";
+  let inWord = false;
+  let quote = "";
+  for (let k = 0; k < s.length; k++) {
+    const ch = s.charAt(k);
+    if (quote) {
+      cur += ch;
+      if (ch === "\\" && quote === '"' && k + 1 < s.length) cur += s.charAt(++k);
+      else if (ch === quote) quote = "";
+      continue;
+    }
+    if (isSpace(ch)) {
+      if (inWord) words.push(cur);
+      cur = "";
+      inWord = false;
+      continue;
+    }
+    inWord = true;
+    cur += ch;
+    if (ch === "\\" && k + 1 < s.length) cur += s.charAt(++k);
+    else if (ch === '"' || ch === "'") quote = ch;
+  }
+  if (quote) return null;
+  if (inWord) words.push(cur);
+  return words;
+}
+/** Words for heredoc detection: only ASCII blanks separate them, so we never see a heredoc BuildKit doesn't. */
+const narrowWords = (s: string) => shellWords(s, (ch) => ch === " " || ch === "\t");
+/** Words for flag checks: every kind of whitespace separates them, so we see every flag BuildKit might. */
+const wideWords = (s: string) => shellWords(s, (ch) => ANY_SPACE.test(ch));
+
+/**
+ * Logical instructions of a Dockerfile, the way BuildKit's parser reads them: comment lines and blank lines
+ * are dropped (also inside a continuation), continuation lines are joined with nothing in between, and
+ * heredoc bodies of RUN/COPY/ADD are skipped. Parser directives and unknown instructions are errors.
+ */
+function parseDockerfile(src: string): { instructions: DockerInstruction[]; errors: string[] } {
+  const lines = src.replace(/^\uFEFF/, "").split(/\r?\n/);
+  const instructions: DockerInstruction[] = [];
+  const errors: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const first = lines[i] ?? "";
+    const line = ++i;
+    if (instructions.length === 0 && PARSER_DIRECTIVE.test(first)) {
+      errors.push(
+        `line ${line}: parser directives (\`# syntax=\`, \`# escape=\`, \`# check=\`) are not allowed`,
+      );
+      continue;
+    }
+    if (isBlankLine(first) || isCommentLine(first)) continue;
+    let text = lineStart(first);
+    let more = CONTINUATION.test(text);
+    if (more) text = text.replace(CONTINUATION, "");
+    while (more && i < lines.length) {
+      const next = lines[i++] ?? "";
+      if (isBlankLine(next) || isCommentLine(next)) continue;
+      more = CONTINUATION.test(next);
+      text += more ? next.replace(CONTINUATION, "") : next;
+    }
+    text = text.replace(TRAILING_SPACE, "");
+    if (text === "") continue;
+    const m = /^([^\t\v\f\r ]+)[\t\v\f\r ]*(.*)$/.exec(text);
+    const word = m?.[1] ?? text;
+    const keyword = word.toLowerCase();
+    if (!DOCKERFILE_INSTRUCTIONS.has(keyword)) {
+      errors.push(`line ${line}: unknown instruction \`${word.slice(0, 40)}\``);
+      continue;
+    }
+    const args = m?.[2] ?? "";
+    instructions.push({ line, keyword, args });
+    if (keyword !== "run" && keyword !== "copy" && keyword !== "add") continue;
+    for (const w of narrowWords(args) ?? []) {
+      const h = HEREDOC_WORD.exec(w);
+      if (!h) continue;
+      const rawName = h[3] ?? "";
+      const name = /^(["']).*\1$/.test(rawName) ? rawName.slice(1, -1) : rawName;
+      if (!/^[A-Za-z0-9_.-]+$/.test(name)) {
+        errors.push(`line ${line}: unsupported heredoc delimiter \`${rawName.slice(0, 40)}\``);
+        continue;
+      }
+      let closed = false;
+      while (i < lines.length) {
+        const body = lines[i++] ?? "";
+        if ((h[2] === "-" ? body.replace(/^\t+/, "") : body) === name) {
+          closed = true;
+          break;
+        }
+        if (SUSPICIOUS_HEREDOC_LINE.test(body))
+          errors.push(`line ${i}: heredoc body line looks like an instruction that pulls from another image`);
+      }
+      if (!closed) errors.push(`line ${line}: heredoc \`${name}\` is never closed`);
+    }
+  }
+  return { instructions, errors };
+}
+
+/**
+ * Enforce the base-image allowlist on everything that can pull an image or a frontend: every FROM, every
+ * `COPY --from=` / `RUN --mount=…,from=` (which must name an earlier stage), parser directives
+ * (`# syntax=` loads an arbitrary BuildKit frontend; `# escape=` changes how lines join), ONBUILD triggers and
+ * remote ADD sources. Also rejects ENV with the reserved EPIQ_ prefix.
+ */
 export function checkDockerfileBaseImages(
   dockerfile: string,
   allowlist: readonly RegExp[] = BASE_IMAGE_ALLOWLIST,
 ): string[] {
-  const errors: string[] = [];
-  const stages = new Set<string>();
-  const lines = dockerfile.replace(/\\\r?\n/g, " ").split(/\r?\n/);
-  for (const line of lines) {
-    const m = /^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?/i.exec(line);
-    if (!m) continue;
-    const image = m[1] ?? "";
-    const alias = m[2];
-    if (image.includes("$")) errors.push(`FROM ${image}: variable base images are not allowed`);
-    else if (!stages.has(image.toLowerCase()) && !allowlist.some((re) => re.test(image))) {
-      errors.push(`FROM ${image}: base image is not on the allowlist (official language/OS images only)`);
+  const { instructions, errors } = parseDockerfile(dockerfile);
+  /** Lowercase stage name -> stage index. */
+  const stageNames = new Map<string, number>();
+  let stages = 0;
+  /** `--from` / `from=` must name or number a stage before the current one. */
+  const checkStageRef = (where: string, raw: string | undefined) => {
+    const ref = unquote(raw ?? "").trim();
+    const index = /^\d+$/.test(ref) ? Number(ref) : stageNames.get(ref.toLowerCase());
+    if (ref === "" || index === undefined || index >= stages - 1)
+      errors.push(
+        `${where}: \`${ref.slice(0, 80)}\` is not an earlier build stage (other images are not allowed)`,
+      );
+  };
+
+  for (const { line, keyword, args } of instructions) {
+    const at = `line ${line}`;
+    const words = wideWords(args);
+    if (words === null && /--(?:from|mount)/i.test(args)) {
+      errors.push(`${at}: unbalanced quotes in ${keyword.toUpperCase()} flags`);
+      continue;
     }
-    if (alias) stages.add(alias.toLowerCase());
+    switch (keyword) {
+      case "from": {
+        const parts = args.split(ANY_SPACE).filter((w) => w !== "");
+        let k = 0;
+        for (; parts[k]?.startsWith("--"); k++) {
+          if (!/^--platform=/i.test(parts[k] ?? ""))
+            errors.push(`${at}: FROM flag \`${parts[k]}\` is not allowed`);
+        }
+        const [image = "", as, name, ...extra] = parts.slice(k);
+        if (
+          image === "" ||
+          (as !== undefined && (as.toLowerCase() !== "as" || name === undefined)) ||
+          extra.length
+        ) {
+          errors.push(`${at}: malformed FROM \`${args.slice(0, 80)}\``);
+        } else if (image.includes("$")) {
+          errors.push(`FROM ${image}: variable base images are not allowed`);
+        } else if (!stageNames.has(image.toLowerCase()) && !allowlist.some((re) => re.test(image))) {
+          errors.push(`FROM ${image}: base image is not on the allowlist (official language/OS images only)`);
+        }
+        if (name !== undefined) {
+          if (STAGE_NAME.test(name)) stageNames.set(name.toLowerCase(), stages);
+          else errors.push(`${at}: invalid stage name \`${name.slice(0, 40)}\``);
+        }
+        stages += 1;
+        break;
+      }
+      case "copy":
+      case "add":
+        for (const w of words ?? []) {
+          const from = /^--from(?:=(.*))?$/is.exec(w);
+          if (from) checkStageRef(`${at}: ${keyword.toUpperCase()} --from`, from[1]);
+        }
+        if (keyword === "add" && /:\/\/|git@/i.test(args))
+          errors.push(
+            `${at}: ADD from a URL or git repository is not allowed; copy files from the repository`,
+          );
+        break;
+      case "run":
+        for (const w of words ?? []) {
+          const mount = /^--mount(?:=(.*))?$/is.exec(w);
+          if (!mount) continue;
+          for (const option of unquote(mount[1] ?? "").split(",")) {
+            const [key = "", ...value] = option.split("=");
+            if (key.trim().toLowerCase() === "from")
+              checkStageRef(`${at}: RUN --mount from`, value.join("="));
+          }
+        }
+        break;
+      case "onbuild":
+        errors.push(`${at}: ONBUILD is not allowed`);
+        break;
+      case "env": {
+        const envWords = words ?? args.split(ANY_SPACE);
+        const keys = envWords[0]?.includes("=")
+          ? envWords.map((w) => w.split("=")[0] ?? "")
+          : envWords.slice(0, 1);
+        for (const key of keys) {
+          if (unquote(key).trim().toUpperCase().startsWith("EPIQ_"))
+            errors.push(`${at}: ENV \`${unquote(key)}\` uses the reserved EPIQ_ prefix`);
+        }
+        break;
+      }
+    }
   }
-  if (lines.every((l) => !/^\s*FROM\s/i.test(l))) errors.push("Dockerfile has no FROM instruction");
+  if (stages === 0) errors.push("Dockerfile has no FROM instruction");
   return errors;
 }
