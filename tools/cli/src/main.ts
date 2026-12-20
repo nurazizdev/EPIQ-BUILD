@@ -1,0 +1,231 @@
+/**
+ * epiq: local CLI for the EPIQ BUILD judge (Phase 1).
+ *
+ *   epiq judge <submission-dir> --problem <package-dir> [--mode FULL|PRETEST] [--keep] [--verbose]
+ *   epiq problem lint <package-dir>
+ *   epiq problem validate <package-dir> [--only correct/ts,flawed/idor] [--repeat N] [--jobs N]
+ *   epiq dev cleanup
+ *
+ * Uses the docker-insecure-dev runner: NOT a security boundary, never run untrusted code with it.
+ */
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { SubmissionMode, type Report } from "@epiq/contracts";
+import { compareToExpected, judge, newRunId, type JudgeOutcome } from "@epiq/judge-core";
+import { DockerDevRunner } from "@epiq/runner";
+import { c, formatReport, verdictColor } from "./format.ts";
+import {
+  lintPackage,
+  loadPackage,
+  materialize,
+  type ProblemPackage,
+  type Reference,
+} from "./problemPackage.ts";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const SDK_DIR = join(ROOT, "packages", "checker-sdk", "src");
+const RUNS_DIR = join(ROOT, ".epiq", "runs");
+
+const { positionals, values } = parseArgs({
+  allowPositionals: true,
+  options: {
+    problem: { type: "string", short: "p" },
+    mode: { type: "string", default: "FULL" },
+    keep: { type: "boolean", default: false },
+    verbose: { type: "boolean", short: "v", default: false },
+    only: { type: "string" },
+    repeat: { type: "string", default: "1" },
+    jobs: { type: "string", default: "1" },
+    json: { type: "boolean", default: false },
+  },
+});
+
+function makeRunner(): DockerDevRunner {
+  return new DockerDevRunner({
+    testerDockerfile: join(ROOT, "tester-image", "Dockerfile"),
+    log: (l) => console.error(c.dim(`[runner] ${l}`)),
+  });
+}
+
+function saveRun(outcome: JudgeOutcome, label: string): string {
+  mkdirSync(RUNS_DIR, { recursive: true });
+  const file = join(RUNS_DIR, `${outcome.report.runId}.json`);
+  writeFileSync(file, JSON.stringify({ label, ...outcome }, null, 2));
+  return file;
+}
+
+async function runJudge(
+  runner: DockerDevRunner,
+  pkg: ProblemPackage,
+  submissionDir: string,
+  mode: SubmissionMode,
+  label: string,
+  verbose: boolean,
+): Promise<JudgeOutcome> {
+  const runId = newRunId();
+  const outcome = await judge({
+    runner,
+    mode,
+    problem: pkg.config,
+    problemVersion: pkg.version,
+    submission: {
+      dir: submissionDir,
+      readFile: async (rel) => {
+        const p = join(submissionDir, ...rel.split("/"));
+        return existsSync(p) ? readFileSync(p, "utf8") : null;
+      },
+    },
+    testsDir: pkg.testsDir,
+    sdkDir: SDK_DIR,
+    runId,
+    keepSandboxes: values.keep ?? false,
+    ...(verbose ? { log: (l: string) => console.error(c.dim(`[${label}] ${l}`)) } : {}),
+  });
+  saveRun(outcome, label);
+  return outcome;
+}
+
+async function cmdJudge(): Promise<number> {
+  const submission = positionals[1];
+  if (!submission || !values.problem)
+    throw new Error("usage: epiq judge <submission-dir> --problem <package-dir>");
+  const mode = SubmissionMode.parse(values.mode);
+  const pkg = loadPackage(values.problem);
+  const outcome = await runJudge(makeRunner(), pkg, resolve(submission), mode, "judge", true);
+  if (values.json) console.log(JSON.stringify(outcome.report, null, 2));
+  else console.log(formatReport(outcome.report));
+  printDebug(outcome);
+  console.error(c.dim(`report: ${join(RUNS_DIR, `${outcome.report.runId}.json`)}`));
+  return outcome.report.verdict === "JUDGE_ERROR" ? 2 : 0;
+}
+
+function printDebug(o: JudgeOutcome): void {
+  if (o.debug.error) console.error(c.yellow(`judge error detail:\n${o.debug.error}`));
+  if (o.debug.appLogs) console.error(c.dim(`--- app logs (dev only) ---\n${o.debug.appLogs}`));
+}
+
+async function cmdLint(): Promise<number> {
+  const dir = positionals[2];
+  if (!dir) throw new Error("usage: epiq problem lint <package-dir>");
+  const pkg = loadPackage(dir);
+  const lint = await lintPackage(pkg);
+  console.log(
+    `${c.bold(pkg.config.id)} @ ${pkg.version}: ${lint.checks.length} checks, ${pkg.references.length} references`,
+  );
+  for (const w of lint.warnings) console.log(c.yellow(`  warning: ${w}`));
+  for (const e of lint.errors) console.log(c.red(`  error: ${e}`));
+  if (lint.errors.length === 0) console.log(c.green("  lint ok"));
+  return lint.errors.length === 0 ? 0 : 1;
+}
+
+interface RefRun {
+  ref: Reference;
+  attempt: number;
+  report?: Report;
+  problems: string[];
+}
+
+async function cmdValidate(): Promise<number> {
+  const dir = positionals[2];
+  if (!dir) throw new Error("usage: epiq problem validate <package-dir>");
+  const pkg = loadPackage(dir);
+  const lint = await lintPackage(pkg);
+  for (const w of lint.warnings) console.log(c.yellow(`warning: ${w}`));
+  if (lint.errors.length) {
+    for (const e of lint.errors) console.log(c.red(`error: ${e}`));
+    return 1;
+  }
+  const only = values.only?.split(",").map((s) => s.trim());
+  const refs = pkg.references.filter((r) => !only || only.includes(r.name));
+  const repeat = Math.max(1, Number(values.repeat));
+  const jobs = Math.max(1, Number(values.jobs));
+  const runner = makeRunner();
+  await runner.ensureInfra();
+
+  const queue: { ref: Reference; attempt: number }[] = [];
+  for (let a = 1; a <= repeat; a++) for (const ref of refs) queue.push({ ref, attempt: a });
+  console.log(
+    `${c.bold(pkg.config.id)} @ ${pkg.version}: validating ${refs.length} references × ${repeat} on ${runner.runnerClass} (jobs=${jobs})`,
+  );
+
+  const runs: RefRun[] = [];
+  const worker = async () => {
+    for (let item = queue.shift(); item; item = queue.shift()) {
+      const { ref, attempt } = item;
+      const label = repeat > 1 ? `${ref.name}#${attempt}` : ref.name;
+      const run: RefRun = { ref, attempt, problems: [] };
+      try {
+        const src = materialize(ref);
+        try {
+          const outcome = await runJudge(runner, pkg, src.dir, "FULL", label, values.verbose ?? false);
+          run.report = outcome.report;
+          run.problems = compareToExpected(outcome.report, ref.expected).problems;
+          if (ref.kind === "correct") {
+            for (const ch of outcome.report.checks) {
+              if (ch.outcome !== "PASS" && ch.outcome !== "SKIPPED")
+                run.problems.push(`correct reference: ${ch.id} was ${ch.outcome}`);
+            }
+          }
+          if (run.problems.length && outcome.debug.error) run.problems.push(outcome.debug.error);
+        } finally {
+          src.cleanup();
+        }
+      } catch (e) {
+        run.problems.push((e as Error).message);
+      }
+      runs.push(run);
+      const r = run.report;
+      const status = run.problems.length === 0 ? c.green("✓") : c.red("✗");
+      const got = r
+        ? `${verdictColor(r.verdict)}${r.verdictDetail.length ? ` (${r.verdictDetail.join(", ")})` : ""}`
+        : "no report";
+      console.log(
+        `${status} ${label.padEnd(28)} expected ${ref.expected.verdict.padEnd(20)} got ${got} ${c.dim(r ? `${(r.timings.totalMs / 1000).toFixed(1)}s` : "")}`,
+      );
+      for (const p of run.problems) console.log(c.red(`    - ${p}`));
+    }
+  };
+  await Promise.all(Array.from({ length: jobs }, worker));
+
+  const failed = runs.filter((r) => r.problems.length > 0);
+  console.log(
+    failed.length === 0
+      ? c.green(`\nall ${runs.length} runs matched their expected outcome`)
+      : c.red(`\n${failed.length} of ${runs.length} runs did not match their expected outcome`),
+  );
+  return failed.length === 0 ? 0 : 1;
+}
+
+async function cmdCleanup(): Promise<number> {
+  const n = await makeRunner().cleanup();
+  console.log(`removed ${n} leftover sandbox containers`);
+  return 0;
+}
+
+const [cmd, sub] = positionals;
+const handler =
+  cmd === "judge"
+    ? cmdJudge
+    : cmd === "problem" && sub === "lint"
+      ? cmdLint
+      : cmd === "problem" && sub === "validate"
+        ? cmdValidate
+        : cmd === "dev" && sub === "cleanup"
+          ? cmdCleanup
+          : null;
+
+if (!handler) {
+  console.error(
+    "usage:\n  epiq judge <submission-dir> --problem <package-dir> [--mode FULL|PRETEST] [--keep] [--json]\n  epiq problem lint <package-dir>\n  epiq problem validate <package-dir> [--only a,b] [--repeat N] [--jobs N] [--verbose]\n  epiq dev cleanup",
+  );
+  process.exit(2);
+}
+handler().then(
+  (code) => process.exit(code),
+  (e: unknown) => {
+    console.error(c.red(`error: ${(e as Error).message}`));
+    process.exit(2);
+  },
+);

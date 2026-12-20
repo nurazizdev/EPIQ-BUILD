@@ -11,8 +11,9 @@
     "test": "vitest run",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "check": "pnpm typecheck && pnpm lint && pnpm test",
-    "epiq": "node tools/cli/src/main.ts"
+    "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
+    "epiq": "node tools/cli/src/main.ts",
+    "format:check": "prettier --check ."
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

@@ -69,7 +69,8 @@ const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !
 
 /** A path is safe if it is relative and cannot escape the repository root. */
 export function isSafeRelativePath(p: string): boolean {
-  if (p === "" || p.startsWith("/") || p.startsWith("\\") || p.startsWith("~") || /^[a-zA-Z]:/.test(p)) return false;
+  if (p === "" || p.startsWith("/") || p.startsWith("\\") || p.startsWith("~") || /^[a-zA-Z]:/.test(p))
+    return false;
   const parts = p.replace(/\\/g, "/").split("/");
   let depth = 0;
   for (const part of parts) {
@@ -97,7 +98,8 @@ export function analyzeCompose(text: string): ComposeAnalysis {
   }
 
   for (const key of Object.keys(doc)) {
-    if (!TOP_LEVEL_ALLOWED.has(key) && !key.startsWith("x-")) errors.push(`top-level key \`${key}\` is not allowed`);
+    if (!TOP_LEVEL_ALLOWED.has(key) && !key.startsWith("x-"))
+      errors.push(`top-level key \`${key}\` is not allowed`);
   }
 
   const namedVolumes = new Set<string>();
@@ -122,8 +124,10 @@ export function analyzeCompose(text: string): ComposeAnalysis {
 
   for (const [name, raw] of Object.entries(services)) {
     const where = `service \`${name}\``;
-    if (!SERVICE_NAME.test(name)) errors.push(`${where}: invalid name (lowercase letters, digits, '-' and '_')`);
-    if (name.startsWith("epiq")) errors.push(`${where}: names starting with "epiq" are reserved for the judge`);
+    if (!SERVICE_NAME.test(name))
+      errors.push(`${where}: invalid name (lowercase letters, digits, '-' and '_')`);
+    if (name.startsWith("epiq"))
+      errors.push(`${where}: names starting with "epiq" are reserved for the judge`);
     if (!isObj(raw)) {
       errors.push(`${where}: must be a mapping`);
       continue;
@@ -131,7 +135,8 @@ export function analyzeCompose(text: string): ComposeAnalysis {
 
     for (const key of Object.keys(raw)) {
       if (SERVICE_FORBIDDEN_REASON[key]) errors.push(`${where}: ${SERVICE_FORBIDDEN_REASON[key]}`);
-      else if (!SERVICE_ALLOWED.has(key) && !key.startsWith("x-")) errors.push(`${where}: key \`${key}\` is not allowed`);
+      else if (!SERVICE_ALLOWED.has(key) && !key.startsWith("x-"))
+        errors.push(`${where}: key \`${key}\` is not allowed`);
     }
 
     // build
@@ -139,7 +144,8 @@ export function analyzeCompose(text: string): ComposeAnalysis {
     if (build === undefined) {
       errors.push(`${where}: \`build\` is required`);
     } else if (typeof build === "string") {
-      if (!isSafeRelativePath(build)) errors.push(`${where}: build context must be a relative path inside the repo`);
+      if (!isSafeRelativePath(build))
+        errors.push(`${where}: build context must be a relative path inside the repo`);
       else result.builds[name] = { context: build, dockerfile: "Dockerfile" };
     } else if (isObj(build)) {
       for (const key of Object.keys(build)) {
@@ -147,8 +153,10 @@ export function analyzeCompose(text: string): ComposeAnalysis {
       }
       const context = typeof build["context"] === "string" ? build["context"] : ".";
       const dockerfile = typeof build["dockerfile"] === "string" ? build["dockerfile"] : "Dockerfile";
-      if (!isSafeRelativePath(context)) errors.push(`${where}: build context must be a relative path inside the repo`);
-      if (!isSafeRelativePath(dockerfile)) errors.push(`${where}: dockerfile must be a relative path inside the repo`);
+      if (!isSafeRelativePath(context))
+        errors.push(`${where}: build context must be a relative path inside the repo`);
+      if (!isSafeRelativePath(dockerfile))
+        errors.push(`${where}: dockerfile must be a relative path inside the repo`);
       result.builds[name] = { context, dockerfile };
     } else {
       errors.push(`${where}: \`build\` must be a path or a mapping`);
@@ -156,14 +164,21 @@ export function analyzeCompose(text: string): ComposeAnalysis {
 
     // environment: reserved EPIQ_ prefix
     for (const key of envKeys(raw["environment"])) {
-      if (key.toUpperCase().startsWith("EPIQ_")) errors.push(`${where}: environment variable \`${key}\` uses the reserved EPIQ_ prefix`);
+      if (key.toUpperCase().startsWith("EPIQ_"))
+        errors.push(`${where}: environment variable \`${key}\` uses the reserved EPIQ_ prefix`);
     }
 
     // env_file paths must stay inside the repo
-    const envFiles = raw["env_file"] === undefined ? [] : Array.isArray(raw["env_file"]) ? raw["env_file"] : [raw["env_file"]];
+    const envFiles =
+      raw["env_file"] === undefined
+        ? []
+        : Array.isArray(raw["env_file"])
+          ? raw["env_file"]
+          : [raw["env_file"]];
     for (const f of envFiles) {
       const path = typeof f === "string" ? f : isObj(f) && typeof f["path"] === "string" ? f["path"] : "";
-      if (!isSafeRelativePath(path)) errors.push(`${where}: env_file must be a relative path inside the repo`);
+      if (!isSafeRelativePath(path))
+        errors.push(`${where}: env_file must be a relative path inside the repo`);
     }
 
     // volumes: named volumes or tmpfs only
@@ -175,23 +190,36 @@ export function analyzeCompose(text: string): ComposeAnalysis {
 
     // depends_on must reference contestant services
     for (const dep of dependsOn(raw["depends_on"])) {
-      if (!serviceNames.has(dep)) errors.push(`${where}: depends_on \`${dep}\` is not a service in compose.yaml (backing services start before your app)`);
+      if (!serviceNames.has(dep))
+        errors.push(
+          `${where}: depends_on \`${dep}\` is not a service in compose.yaml (backing services start before your app)`,
+        );
     }
 
     const labels = raw["labels"];
-    const role = isObj(labels) ? labels["epiq.role"] : Array.isArray(labels) ? labels.find((l) => l === "epiq.role=test") && "test" : undefined;
+    const role = isObj(labels)
+      ? labels["epiq.role"]
+      : Array.isArray(labels)
+        ? labels.find((l) => l === "epiq.role=test") && "test"
+        : undefined;
     if (role === "test") {
-      if (result.testService) errors.push(`only one service may have label epiq.role: test (found \`${result.testService}\` and \`${name}\`)`);
+      if (result.testService)
+        errors.push(
+          `only one service may have label epiq.role: test (found \`${result.testService}\` and \`${name}\`)`,
+        );
       else result.testService = name;
     } else {
       result.runtimeServices.push(name);
     }
   }
 
-  if (!serviceNames.has("app")) errors.push("a service named `app` is required (it must listen on $PORT, always 8080)");
+  if (!serviceNames.has("app"))
+    errors.push("a service named `app` is required (it must listen on $PORT, always 8080)");
   if (result.testService === "app") errors.push("`app` cannot be the test service");
   if (result.runtimeServices.length > MAX_RUNTIME_SERVICES) {
-    errors.push(`at most ${MAX_RUNTIME_SERVICES} runtime services are allowed (found ${result.runtimeServices.length})`);
+    errors.push(
+      `at most ${MAX_RUNTIME_SERVICES} runtime services are allowed (found ${result.runtimeServices.length})`,
+    );
   }
 
   result.ok = errors.length === 0;
@@ -200,7 +228,8 @@ export function analyzeCompose(text: string): ComposeAnalysis {
 
 function envKeys(env: unknown): string[] {
   if (isObj(env)) return Object.keys(env);
-  if (Array.isArray(env)) return env.filter((e): e is string => typeof e === "string").map((e) => e.split("=")[0] ?? "");
+  if (Array.isArray(env))
+    return env.filter((e): e is string => typeof e === "string").map((e) => e.split("=")[0] ?? "");
   return [];
 }
 
@@ -214,7 +243,13 @@ function checkServiceVolume(v: unknown, where: string, named: Set<string>, error
   if (typeof v === "string") {
     const source = v.split(":")[0] ?? "";
     if (!v.includes(":")) return; // anonymous volume ("/data"), fine
-    if (source.startsWith(".") || source.startsWith("/") || source.startsWith("~") || /^[a-zA-Z]:/.test(source) || source.includes("/")) {
+    if (
+      source.startsWith(".") ||
+      source.startsWith("/") ||
+      source.startsWith("~") ||
+      /^[a-zA-Z]:/.test(source) ||
+      source.includes("/")
+    ) {
       errors.push(`${where}: bind mounts are forbidden (\`${v}\`); use a named volume`);
     } else if (!named.has(source)) {
       errors.push(`${where}: volume \`${source}\` is not declared under top-level \`volumes\``);
@@ -229,7 +264,8 @@ function checkServiceVolume(v: unknown, where: string, named: Set<string>, error
       return;
     }
     const source = v["source"];
-    if (typeof source === "string" && !named.has(source)) errors.push(`${where}: volume \`${source}\` is not declared under top-level \`volumes\``);
+    if (typeof source === "string" && !named.has(source))
+      errors.push(`${where}: volume \`${source}\` is not declared under top-level \`volumes\``);
     return;
   }
   errors.push(`${where}: invalid volume entry`);
@@ -248,7 +284,10 @@ export const BASE_IMAGE_ALLOWLIST: readonly RegExp[] = [
   /^scratch$/,
 ];
 
-export function checkDockerfileBaseImages(dockerfile: string, allowlist: readonly RegExp[] = BASE_IMAGE_ALLOWLIST): string[] {
+export function checkDockerfileBaseImages(
+  dockerfile: string,
+  allowlist: readonly RegExp[] = BASE_IMAGE_ALLOWLIST,
+): string[] {
   const errors: string[] = [];
   const stages = new Set<string>();
   const lines = dockerfile.replace(/\\\r?\n/g, " ").split(/\r?\n/);

@@ -2,12 +2,22 @@ import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["**/node_modules/**", "problems/**", "judge-selftest/**", ".epiq/**", "spikes/**"] },
+  {
+    ignores: ["**/node_modules/**", "problems/*/reference/**", "judge-selftest/**", ".epiq/**", "spikes/**"],
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
     rules: {
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
+    },
+  },
+  {
+    // Problem checkers run in the tester sandbox: type-only imports from the SDK, nothing else from the workspace.
+    files: ["problems/*/tests/**/*.ts"],
+    rules: {
+      "no-restricted-imports": ["error", { patterns: ["@epiq/*"] }],
+      "@typescript-eslint/consistent-type-imports": ["error", { prefer: "type-imports" }],
     },
   },
   {

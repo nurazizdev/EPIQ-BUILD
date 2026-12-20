@@ -1,0 +1,5 @@
+verdict: SECURITY_BREACH
+failing: [S.authz.read-foreign-wallet]
+note: >
+  GET /wallets/{id} uses a LEFT JOIN on memberships, so any logged-in user can read any wallet
+  (balance and name) by id. Classic IDOR / broken object-level authorization (CWE-639).

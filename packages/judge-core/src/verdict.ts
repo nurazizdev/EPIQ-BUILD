@@ -30,12 +30,23 @@ const GATE_VERDICT = { intake: "REJECTED", build: "BUILD_FAILED", boot: "BOOT_FA
 
 export const SEVERITY_WEIGHT: Record<Severity, number> = { critical: 10, high: 6, medium: 3, low: 1 };
 
-const ZERO_SCORE: ScoreBreakdown = { total: 0, functional: 0, security: 0, reliability: 0, performance: 0, quality: 0 };
+const ZERO_SCORE: ScoreBreakdown = {
+  total: 0,
+  functional: 0,
+  security: 0,
+  reliability: 0,
+  performance: 0,
+  quality: 0,
+};
 
 export function computeVerdict(input: VerdictInput): VerdictOutput {
   const failedGate = input.gates.find((g) => !g.ok);
   if (failedGate) {
-    return { verdict: GATE_VERDICT[failedGate.gate], detail: failedGate.message ? [failedGate.message] : [], score: ZERO_SCORE };
+    return {
+      verdict: GATE_VERDICT[failedGate.gate],
+      detail: failedGate.message ? [failedGate.message] : [],
+      score: ZERO_SCORE,
+    };
   }
 
   const blocking = input.checks.filter((c) => c.blocking);
@@ -93,15 +104,38 @@ function verdictForFailure(c: ScoredCheck, mode: SubmissionMode): Verdict {
  * Points (JUDGE_SPEC §7.3). Buckets with no applicable checks award full points, so missing tooling
  * never penalises a contestant. SKIPPED checks are excluded from numerator and denominator.
  */
-export function computeScore(checks: readonly ScoredCheck[], problem: Pick<ProblemConfig, "scoring" | "subtasks">): ScoreBreakdown {
+export function computeScore(
+  checks: readonly ScoredCheck[],
+  problem: Pick<ProblemConfig, "scoring" | "subtasks">,
+): ScoreBreakdown {
   const base = checks.filter((c) => c.origin === "base");
   const w = problem.scoring;
 
-  const functional = scoreFunctional(base.filter((c) => c.stage === "functional"), problem.subtasks, w.functional);
-  const security = weighted(base.filter((c) => c.stage === "security"), (c) => SEVERITY_WEIGHT[c.severity ?? "low"], w.security);
-  const reliability = weighted(base.filter((c) => c.stage === "reliability"), () => 1, w.reliability);
-  const performance = weighted(base.filter((c) => c.stage === "performance"), () => 1, w.performance);
-  const quality = weighted(base.filter((c) => c.stage === "quality"), () => 1, w.quality);
+  const functional = scoreFunctional(
+    base.filter((c) => c.stage === "functional"),
+    problem.subtasks,
+    w.functional,
+  );
+  const security = weighted(
+    base.filter((c) => c.stage === "security"),
+    (c) => SEVERITY_WEIGHT[c.severity ?? "low"],
+    w.security,
+  );
+  const reliability = weighted(
+    base.filter((c) => c.stage === "reliability"),
+    () => 1,
+    w.reliability,
+  );
+  const performance = weighted(
+    base.filter((c) => c.stage === "performance"),
+    () => 1,
+    w.performance,
+  );
+  const quality = weighted(
+    base.filter((c) => c.stage === "quality"),
+    () => 1,
+    w.quality,
+  );
 
   const round = (n: number) => Math.round(n * 10) / 10;
   const parts = { functional, security, reliability, performance, quality };
@@ -116,7 +150,11 @@ export function computeScore(checks: readonly ScoredCheck[], problem: Pick<Probl
   };
 }
 
-function weighted(checks: readonly ScoredCheck[], weightOf: (c: ScoredCheck) => number, bucket: number): number {
+function weighted(
+  checks: readonly ScoredCheck[],
+  weightOf: (c: ScoredCheck) => number,
+  bucket: number,
+): number {
   const applicable = checks.filter((c) => c.outcome !== "SKIPPED");
   if (applicable.length === 0) return bucket;
   const total = applicable.reduce((s, c) => s + weightOf(c), 0);

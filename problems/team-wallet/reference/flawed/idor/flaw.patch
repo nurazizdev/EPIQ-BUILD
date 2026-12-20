@@ -1,0 +1,17 @@
+diff --git a/src/wallets.ts b/src/wallets.ts
+index 09de9dd..a38cf93 100644
+--- a/src/wallets.ts
++++ b/src/wallets.ts
+@@ -59,9 +59,10 @@ export function walletRoutes(app: FastifyInstance): void {
+ 
+   app.get<{ Params: { id: string } }>("/wallets/:id", async (req) => {
+     const userId = requireUser(req);
++    // Show the caller's role if they have one; otherwise treat them as a viewer.
+     const r = await pool.query(
+-      `SELECT w.id, w.name, w.balance_cents, m.role FROM wallets w
+-       JOIN memberships m ON m.wallet_id = w.id WHERE w.id = $1 AND m.user_id = $2`,
++      `SELECT w.id, w.name, w.balance_cents, COALESCE(m.role, 'viewer') AS role FROM wallets w
++       LEFT JOIN memberships m ON m.wallet_id = w.id AND m.user_id = $2 WHERE w.id = $1`,
+       [isUuid(req.params.id) ? req.params.id : null, userId],
+     );
+     if (!r.rows[0]) throw notFound("wallet");

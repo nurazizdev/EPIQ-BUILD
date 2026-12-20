@@ -1,0 +1,21 @@
+schema: epiq/problem@1
+id: team-wallet
+title:
+  en: Team Wallet
+  ru: Командный кошелёк
+  uz: Jamoaviy hamyon
+difficulty: medium
+tags: [api, money, authorization, concurrency, idempotency]
+kind: api
+services: [postgres]
+limits:
+  build_seconds: 600
+  boot_seconds: 90
+  total_seconds: 1500
+  target: { vcpu: 2, memory_gib: 4 }
+# Functional subtasks are scored all-or-nothing (IOI style). Every subtask needs at least one check.
+subtasks:
+  - { id: F1-auth, points: 20 }
+  - { id: F2-wallets, points: 20 }
+  - { id: F3-transfers, points: 40 }
+  - { id: F4-history, points: 20 }

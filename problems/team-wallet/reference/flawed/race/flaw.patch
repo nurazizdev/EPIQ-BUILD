@@ -1,0 +1,24 @@
+diff --git a/src/transfers.ts b/src/transfers.ts
+index 15a1a27..828afb3 100644
+--- a/src/transfers.ts
++++ b/src/transfers.ts
+@@ -86,15 +86,12 @@ export function transferRoutes(app: FastifyInstance): void {
+ 
+       await requireRole(db, from, userId, ["owner", "member"]);
+ 
+-      // Lock both wallets in a fixed order so concurrent transfers cannot deadlock or double-spend.
+-      const locked = await db.query("SELECT id, balance_cents FROM wallets WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE", [
+-        [from, to],
+-      ]);
+-      const source = locked.rows.find((r) => r.id === from);
+-      if (!locked.rows.some((r) => r.id === to)) throw notFound("destination wallet");
++      const wallets = await db.query("SELECT id, balance_cents FROM wallets WHERE id = ANY($1::uuid[])", [[from, to]]);
++      const source = wallets.rows.find((r) => r.id === from);
++      if (!wallets.rows.some((r) => r.id === to)) throw notFound("destination wallet");
+       if (!source || source.balance_cents < amount) throw new HttpError(422, "insufficient_funds", "insufficient funds");
+ 
+-      await db.query("UPDATE wallets SET balance_cents = balance_cents - $2 WHERE id = $1", [from, amount]);
++      await db.query("UPDATE wallets SET balance_cents = $2 WHERE id = $1", [from, source.balance_cents - amount]);
+       await db.query("UPDATE wallets SET balance_cents = balance_cents + $2 WHERE id = $1", [to, amount]);
+       const id = randomUUID();
+       const row = await db.query(

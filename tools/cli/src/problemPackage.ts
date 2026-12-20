@@ -1,0 +1,195 @@
+/**
+ * Problem package loading (PROBLEM_PACKAGE_SPEC §2–§6): problem.yaml, tests, reference solutions.
+ * Flawed references are either full submissions or a `flaw.patch` against reference/correct/ts.
+ */
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+import { parse } from "yaml";
+import { CheckMeta, ExpectedOutcome, ProblemConfig } from "@epiq/contracts";
+
+export interface Reference {
+  /** e.g. "correct/ts", "flawed/idor" */
+  name: string;
+  kind: "correct" | "flawed";
+  /** Full submission directory, or the base directory a patch applies to. */
+  dir: string;
+  patch?: string;
+  expected: ExpectedOutcome;
+}
+
+export interface ProblemPackage {
+  dir: string;
+  config: ProblemConfig;
+  version: string;
+  testsDir: string;
+  references: Reference[];
+}
+
+const SKIP_DIRS = new Set(["node_modules", ".git", ".epiq", "__pycache__", ".venv"]);
+
+function walk(dir: string): string[] {
+  const out: string[] = [];
+  for (const name of readdirSync(dir).sort()) {
+    if (SKIP_DIRS.has(name)) continue;
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) out.push(...walk(p));
+    else out.push(p);
+  }
+  return out;
+}
+
+/** Content hash of the whole package: the "problem version" recorded in reports. */
+export function packageVersion(dir: string): string {
+  const h = createHash("sha256");
+  for (const file of walk(dir)) {
+    h.update(relative(dir, file).split(sep).join("/"));
+    h.update("\0");
+    h.update(readFileSync(file));
+    h.update("\0");
+  }
+  return h.digest("hex").slice(0, 12);
+}
+
+export function loadPackage(pkgDir: string): ProblemPackage {
+  const dir = resolve(pkgDir);
+  const config = ProblemConfig.parse(parse(readFileSync(join(dir, "problem.yaml"), "utf8")));
+  const references: Reference[] = [];
+
+  const correctRoot = join(dir, "reference", "correct");
+  if (existsSync(correctRoot)) {
+    for (const name of readdirSync(correctRoot).sort()) {
+      const d = join(correctRoot, name);
+      if (statSync(d).isDirectory()) {
+        references.push({
+          name: `correct/${name}`,
+          kind: "correct",
+          dir: d,
+          expected: { verdict: "ACCEPTED", failing: [] },
+        });
+      }
+    }
+  }
+
+  const flawedRoot = join(dir, "reference", "flawed");
+  if (existsSync(flawedRoot)) {
+    for (const name of readdirSync(flawedRoot).sort()) {
+      const d = join(flawedRoot, name);
+      if (!statSync(d).isDirectory()) continue;
+      const expected = ExpectedOutcome.parse(parse(readFileSync(join(d, "expected.yaml"), "utf8")));
+      const patch = join(d, "flaw.patch");
+      if (existsSync(patch)) {
+        references.push({
+          name: `flawed/${name}`,
+          kind: "flawed",
+          dir: join(correctRoot, "ts"),
+          patch,
+          expected,
+        });
+      } else {
+        references.push({ name: `flawed/${name}`, kind: "flawed", dir: d, expected });
+      }
+    }
+  }
+
+  return { dir, config, version: packageVersion(dir), testsDir: join(dir, "tests"), references };
+}
+
+/** A directory holding the reference's source; patched references are materialized into a temp dir. */
+export function materialize(ref: Reference): { dir: string; cleanup: () => void } {
+  if (!ref.patch) return { dir: ref.dir, cleanup: () => undefined };
+  const tmp = mkdtempSync(join(tmpdir(), "epiq-ref-"));
+  cpSync(ref.dir, tmp, { recursive: true, filter: (src) => !src.split(sep).some((s) => SKIP_DIRS.has(s)) });
+  const r = spawnSync("git", ["apply", "--whitespace=nowarn", ref.patch], { cwd: tmp, encoding: "utf8" });
+  if (r.status !== 0) {
+    rmSync(tmp, { recursive: true, force: true });
+    throw new Error(
+      `${ref.name}: flaw.patch does not apply to ${relative(process.cwd(), ref.dir)}: ${r.stderr.trim()}`,
+    );
+  }
+  return { dir: tmp, cleanup: () => rmSync(tmp, { recursive: true, force: true }) };
+}
+
+export interface LintResult {
+  errors: string[];
+  warnings: string[];
+  checks: CheckMeta[];
+}
+
+/** Static package checks that need no sandbox (PROBLEM_PACKAGE_SPEC §6, rules 1–2 and 6). */
+export async function lintPackage(pkg: ProblemPackage): Promise<LintResult> {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const checks: CheckMeta[] = [];
+
+  const files = existsSync(pkg.testsDir) ? walk(pkg.testsDir).filter((f) => f.endsWith(".check.ts")) : [];
+  if (files.length === 0) errors.push("tests/: no *.check.ts files");
+  const seen = new Map<string, string>();
+  for (const file of files) {
+    const rel = relative(pkg.dir, file).split(sep).join("/");
+    let mod: { default?: { meta?: unknown; phases?: Record<string, unknown> } };
+    try {
+      mod = (await import(pathToFileURL(file).href)) as typeof mod;
+    } catch (e) {
+      errors.push(`${rel}: cannot be imported: ${(e as Error).message}`);
+      continue;
+    }
+    const raw = mod.default?.meta as Record<string, unknown> | undefined;
+    const parsed = CheckMeta.safeParse({ steps: [{ run: "run" }], ...raw });
+    if (!parsed.success) {
+      errors.push(
+        `${rel}: invalid meta: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
+      );
+      continue;
+    }
+    const meta = parsed.data;
+    if (seen.has(meta.id))
+      errors.push(`${rel}: duplicate check id ${meta.id} (also in ${seen.get(meta.id)})`);
+    seen.set(meta.id, rel);
+    for (const step of meta.steps) {
+      if ("run" in step && typeof mod.default?.phases?.[step.run] !== "function")
+        errors.push(`${rel}: steps reference missing phase "${step.run}"`);
+    }
+    const lastStep = meta.steps[meta.steps.length - 1];
+    if (lastStep && !("run" in lastStep)) errors.push(`${rel}: the last step must be a phase, not an action`);
+    if (
+      meta.steps.some(
+        (s) =>
+          "action" in s && (s.action === "pause_db" || s.action === "dump_db" || s.action === "unpause_db"),
+      ) &&
+      !pkg.config.services.includes("postgres")
+    ) {
+      errors.push(`${rel}: database actions need services: [postgres] in problem.yaml`);
+    }
+    checks.push(meta);
+  }
+
+  for (const t of pkg.config.subtasks) {
+    if (!checks.some((c) => c.stage === "functional" && c.group === t.id))
+      errors.push(`subtask ${t.id} has no functional checks`);
+  }
+  for (const c of checks.filter((c) => c.stage === "functional")) {
+    if (pkg.config.subtasks.length > 0 && !pkg.config.subtasks.some((t) => t.id === c.group)) {
+      errors.push(`${c.id}: group ${c.group} is not a declared subtask`);
+    }
+  }
+  if (!checks.some((c) => c.pretest))
+    warnings.push("no pretest checks: contestants get no feedback during contests");
+
+  const ids = new Set(checks.map((c) => c.id));
+  if (!pkg.references.some((r) => r.kind === "correct"))
+    errors.push("reference/correct: at least one correct solution is required");
+  const flawed = pkg.references.filter((r) => r.kind === "flawed");
+  if (flawed.length < 5)
+    warnings.push(`only ${flawed.length} flawed references (spec requires ≥ 5 before publishing)`);
+  for (const r of flawed) {
+    if (r.expected.verdict === "ACCEPTED")
+      errors.push(`${r.name}: a flawed reference cannot expect ACCEPTED`);
+    for (const id of r.expected.failing)
+      if (!ids.has(id)) errors.push(`${r.name}: expected failing check ${id} does not exist`);
+  }
+  return { errors, warnings, checks };
+}

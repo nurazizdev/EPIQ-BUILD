@@ -1,0 +1,5 @@
+verdict: RELIABILITY_FAILURE
+failing: [R.race.double-spend]
+note: >
+  Transfers read the source balance without a row lock and write back an absolute value
+  (lost update). Parallel transfers of the full balance all succeed, creating money.

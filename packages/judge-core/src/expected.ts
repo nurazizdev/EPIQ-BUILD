@@ -14,7 +14,9 @@ const BAD = new Set(["FAIL", "INCONCLUSIVE", "ERROR"]);
 export function compareToExpected(report: Report, expected: ExpectedOutcome): ExpectationResult {
   const problems: string[] = [];
   if (report.verdict !== expected.verdict) {
-    problems.push(`verdict ${report.verdict} (${report.verdictDetail.join(", ")}), expected ${expected.verdict}`);
+    problems.push(
+      `verdict ${report.verdict} (${report.verdictDetail.join(", ")}), expected ${expected.verdict}`,
+    );
   }
   const byId = new Map(report.checks.map((c) => [c.id, c]));
   for (const id of expected.failing) {

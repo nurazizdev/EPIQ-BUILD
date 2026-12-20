@@ -2,3 +2,7 @@ node_modules
 pnpm-lock.yaml
 problems/**/package-lock.json
 .epiq
+# Docs are linted by markdownlint; prettier would reflow tables.
+*.md
+# Reference solutions behave like submissions, and flaw.patch files depend on their exact text.
+problems/*/reference/**

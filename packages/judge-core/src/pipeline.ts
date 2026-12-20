@@ -1,0 +1,522 @@
+/**
+ * Judge pipeline (JUDGE_SPEC §5): intake → build → network lock → boot → checks → verdict.
+ *
+ * All side effects go through the Runner interface and the `submission.readFile` callback, so the same
+ * pipeline drives the local CLI (docker-insecure-dev) and the production worker (E2B / Firecracker).
+ */
+import { randomBytes, randomInt } from "node:crypto";
+import { posix } from "node:path";
+import {
+  CheckMeta,
+  CheckResultsFile,
+  type CheckResult,
+  type CheckStage,
+  type ControlAction,
+  type GateName,
+  type GateResult,
+  type ProblemConfig,
+  type Report,
+  type Runner,
+  type Sandbox,
+  type ScoredCheck,
+  type SubmissionMode,
+  type TargetSandbox,
+  type Verdict,
+} from "@epiq/contracts";
+import {
+  analyzeCompose,
+  checkDockerfileBaseImages,
+  isSafeRelativePath,
+  type ComposeAnalysis,
+} from "./composeProfile.ts";
+import { POSTGRES_SERVICE, buildOverlay } from "./overlay.ts";
+import { computeVerdict } from "./verdict.ts";
+import { JUDGE_VERSION } from "./version.ts";
+
+export interface JudgeRequest {
+  runner: Runner;
+  mode: SubmissionMode;
+  problem: ProblemConfig;
+  problemVersion: string;
+  submission: {
+    /** Local directory uploaded into the target sandbox. */
+    dir: string;
+    /** Read a file of the submission by POSIX path relative to its root; null if missing. */
+    readFile(relPath: string): Promise<string | null>;
+  };
+  /** Local problem `tests/` directory and checker SDK `src/` directory. */
+  testsDir: string;
+  sdkDir: string;
+  runId?: string;
+  log?: (line: string) => void;
+  /** Dev only: leave sandboxes running after the run. */
+  keepSandboxes?: boolean;
+}
+
+export interface JudgeOutcome {
+  report: Report;
+  /** Build output / app logs for package authors and local runs. Never shown to contestants during contests. */
+  debug: { buildLog?: string; appLogs?: string; error?: string };
+}
+
+const STAGE_ORDER: readonly CheckStage[] = [
+  "contract",
+  "functional",
+  "security",
+  "performance",
+  "reliability",
+  "quality",
+];
+const HARNESS = ["node", "--disable-warning=ExperimentalWarning", "/work/sdk/harness.ts"];
+const PHASE_BUDGET_MS = 130_000;
+const POSTGRES_IMAGE = "postgres:16-alpine";
+
+/** Files never uploaded from a submission (dev runner; production intake has its own rules). */
+export function defaultSubmissionIgnore(rel: string): boolean {
+  return rel.split("/").some((seg) => seg === "node_modules" || seg === ".git" || seg === ".epiq");
+}
+
+export function newRunId(): string {
+  return `${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
+}
+
+class JudgeError extends Error {}
+
+export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
+  const runId = req.runId ?? newRunId();
+  const log = req.log ?? (() => undefined);
+  const startedAt = new Date();
+  const deadline = startedAt.getTime() + req.problem.limits.total_seconds * 1000;
+  const gates: GateResult[] = [];
+  const debug: JudgeOutcome["debug"] = {};
+  let checks: ScoredCheck[] = [];
+
+  let target: TargetSandbox | undefined;
+  let testerP: Promise<Sandbox | Error> | undefined;
+
+  const finish = (forced?: { verdict: Verdict; detail: string[] }): JudgeOutcome => {
+    const finishedAt = new Date();
+    const v = forced
+      ? {
+          ...forced,
+          score: { total: 0, functional: 0, security: 0, reliability: 0, performance: 0, quality: 0 },
+        }
+      : computeVerdict({ mode: req.mode, gates, checks, problem: req.problem });
+    const report: Report = {
+      schema: "epiq/report@1",
+      runId,
+      mode: req.mode,
+      problem: { id: req.problem.id, version: req.problemVersion },
+      judgeVersion: JUDGE_VERSION,
+      runnerClass: req.runner.runnerClass,
+      verdict: v.verdict,
+      verdictDetail: v.detail,
+      score: v.score,
+      gates,
+      checks,
+      timings: {
+        startedAt: startedAt.toISOString(),
+        finishedAt: finishedAt.toISOString(),
+        totalMs: finishedAt.getTime() - startedAt.getTime(),
+      },
+    };
+    return { report, debug };
+  };
+
+  const gate = (name: GateName, ok: boolean, since: number, message?: string) => {
+    gates.push({ gate: name, ok, durationMs: Date.now() - since, ...(message ? { message } : {}) });
+    log(
+      `${name}: ${ok ? "ok" : "FAILED"} (${((Date.now() - since) / 1000).toFixed(1)}s)${message && !ok ? ` - ${message}` : ""}`,
+    );
+  };
+
+  try {
+    // ---- 1. Intake (static, no sandbox) -------------------------------------------------------------
+    let since = Date.now();
+    const intake = await runIntake(req);
+    gate("intake", intake.errors.length === 0, since, intake.errors.join("; "));
+    if (intake.errors.length > 0 || !intake.analysis) return finish();
+    const analysis = intake.analysis;
+
+    // ---- 2. Sandboxes + upload ------------------------------------------------------------------------
+    const { vcpu, memory_gib } = req.problem.limits.target;
+    target = await req.runner.createTarget({ runId, vcpu, memoryGib: memory_gib });
+    const tgt = target;
+    log(`target sandbox ${tgt.id} ready`);
+    // Tester setup overlaps with the build.
+    testerP = setupTester(req, runId, tgt).catch((e: unknown) =>
+      e instanceof Error ? e : new Error(String(e)),
+    );
+
+    await tgt.uploadDir(req.submission.dir, "/work/src", { ignore: defaultSubmissionIgnore });
+    const overlay = buildOverlay({ analysis, services: req.problem.services, publicBaseUrl: tgt.appUrl });
+    await tgt.writeFile("/work/epiq.overlay.yaml", overlay.yaml);
+    const compose = (...args: string[]) => [
+      "docker",
+      "compose",
+      "-p",
+      "sub",
+      "--project-directory",
+      "/work/src",
+      "-f",
+      `/work/src/${intake.composeFile}`,
+      "-f",
+      "/work/epiq.overlay.yaml",
+      ...args,
+    ];
+
+    // ---- 3. Build (internet allowed) ------------------------------------------------------------------
+    since = Date.now();
+    const [build, pull] = await Promise.all([
+      tgt.exec(compose("build"), { timeoutMs: req.problem.limits.build_seconds * 1000 }),
+      req.problem.services.includes("postgres")
+        ? tgt.exec(["docker", "pull", "-q", POSTGRES_IMAGE], { timeoutMs: 300_000 })
+        : Promise.resolve(null),
+    ]);
+    if (pull && pull.exitCode !== 0)
+      throw new JudgeError(`could not pull ${POSTGRES_IMAGE}: ${pull.stderr.trim().slice(-300)}`);
+    if (build.exitCode !== 0) {
+      debug.buildLog = tail(build.stdout + build.stderr, 200);
+      const why = build.timedOut
+        ? `build exceeded ${req.problem.limits.build_seconds}s`
+        : `docker compose build failed:\n${tail(build.stdout + build.stderr, 25)}`;
+      gate("build", false, since, why);
+      return finish();
+    }
+    gate("build", true, since);
+
+    const tester = await testerP;
+    if (tester instanceof Error) throw new JudgeError(`tester setup failed: ${tester.message}`);
+
+    // ---- 4. Network lock ------------------------------------------------------------------------------
+    await tgt.lockNetwork();
+    log("network locked (egress probe blocked)");
+
+    // ---- 5. Boot --------------------------------------------------------------------------------------
+    since = Date.now();
+    if (req.problem.services.includes("postgres")) {
+      const db = await tgt.exec(compose("up", "-d", "--wait", "--pull", "never", POSTGRES_SERVICE), {
+        timeoutMs: 120_000,
+      });
+      if (db.exitCode !== 0) throw new JudgeError(`backing database did not start: ${tail(db.stderr, 10)}`);
+    }
+    const bootMs = req.problem.limits.boot_seconds * 1000;
+    const up = await tgt.exec(compose("up", "-d", "--no-build", "--pull", "never"), { timeoutMs: bootMs });
+    const healthy =
+      up.exitCode === 0 &&
+      (await waitHealthy(tester, tgt.appUrl, Math.max(5_000, bootMs - (Date.now() - since))));
+    if (!healthy) {
+      debug.appLogs = tail(
+        (await tgt.exec(compose("logs", "--no-color", "--tail", "200"), { timeoutMs: 30_000 })).stdout,
+        200,
+      );
+      gate(
+        "boot",
+        false,
+        since,
+        up.exitCode !== 0
+          ? `docker compose up failed: ${tail(up.stderr, 10)}`
+          : `GET /health did not return 200 within ${req.problem.limits.boot_seconds}s`,
+      );
+      return finish();
+    }
+    gate("boot", true, since);
+
+    // ---- 6. Checks ------------------------------------------------------------------------------------
+    const metas = await listChecks(tester);
+    const selected = metas
+      .filter((m) => req.mode !== "PRETEST" || m.pretest)
+      .sort((a, b) => stageRank(a) - stageRank(b) || a.id.localeCompare(b.id));
+    log(`running ${selected.length} checks`);
+    const results = await runChecks({ req, target: tgt, tester, compose, deadline, log }, selected);
+    checks = selected.map((m) => {
+      const r = results.get(m.id) ?? {
+        id: m.id,
+        outcome: "ERROR" as const,
+        positiveControl: "NOT_APPLICABLE" as const,
+        message: "no result",
+        durationMs: 0,
+      };
+      return {
+        ...m,
+        outcome: r.outcome,
+        positiveControl: r.positiveControl,
+        message: r.message,
+        ...(r.evidence !== undefined ? { evidence: r.evidence } : {}),
+        durationMs: r.durationMs,
+      };
+    });
+    return finish();
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    debug.error = e instanceof Error && !(e instanceof JudgeError) ? (e.stack ?? message) : message;
+    log(`judge error: ${message}`);
+    return finish({ verdict: "JUDGE_ERROR", detail: [message] });
+  } finally {
+    if (!req.keepSandboxes) {
+      const tester = testerP ? await testerP : undefined;
+      if (tester && !(tester instanceof Error)) await tester.destroy().catch(() => undefined);
+      if (target) await target.destroy().catch(() => undefined);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Intake
+// ---------------------------------------------------------------------------------------------------
+
+async function runIntake(
+  req: JudgeRequest,
+): Promise<{ errors: string[]; analysis?: ComposeAnalysis; composeFile: string }> {
+  let composeFile = "compose.yaml";
+  let text = await req.submission.readFile(composeFile);
+  if (text === null) {
+    composeFile = "compose.yml";
+    text = await req.submission.readFile(composeFile);
+  }
+  if (text === null) return { errors: ["compose.yaml not found at the repository root"], composeFile };
+
+  const analysis = analyzeCompose(text);
+  const errors = [...analysis.errors];
+  for (const [service, b] of Object.entries(analysis.builds)) {
+    const path = posix.normalize(posix.join(b.context, b.dockerfile));
+    if (!isSafeRelativePath(path)) {
+      errors.push(`services.${service}: dockerfile path escapes the repository`);
+      continue;
+    }
+    const dockerfile = await req.submission.readFile(path);
+    if (dockerfile === null) errors.push(`services.${service}: ${path} not found`);
+    else
+      errors.push(...checkDockerfileBaseImages(dockerfile).map((e) => `services.${service} (${path}): ${e}`));
+  }
+  return { errors, analysis, composeFile };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Tester
+// ---------------------------------------------------------------------------------------------------
+
+async function setupTester(req: JudgeRequest, runId: string, target: TargetSandbox): Promise<Sandbox> {
+  const tester = await req.runner.createTester({ runId, target });
+  await tester.uploadDir(req.sdkDir, "/work/sdk", { ignore: (p) => p.endsWith(".test.ts") });
+  await tester.uploadDir(req.testsDir, "/work/tests");
+  await tester.writeFile("/work/package.json", JSON.stringify({ type: "module", private: true }));
+  await tester.writeFile(
+    "/work/config.json",
+    JSON.stringify({ baseUrl: target.appUrl, seed: randomInt(1, 2 ** 31) }),
+  );
+  return tester;
+}
+
+async function waitHealthy(tester: Sandbox, appUrl: string, timeoutMs: number): Promise<boolean> {
+  const secs = String(Math.max(1, Math.round(timeoutMs / 1000)));
+  const r = await tester.exec([...HARNESS, "health", "--url", appUrl, "--timeout", secs], {
+    timeoutMs: timeoutMs + 15_000,
+  });
+  try {
+    return (JSON.parse(r.stdout) as { ok?: boolean }).ok === true;
+  } catch {
+    return false;
+  }
+}
+
+async function listChecks(tester: Sandbox): Promise<CheckMeta[]> {
+  const r = await tester.exec([...HARNESS, "list", "--tests", "/work/tests"], { timeoutMs: 60_000 });
+  if (r.exitCode !== 0) throw new JudgeError(`could not load checks: ${tail(r.stderr, 15)}`);
+  const parsed = CheckMeta.array().safeParse(JSON.parse(r.stdout));
+  if (!parsed.success) throw new JudgeError(`invalid check metadata: ${parsed.error.message.slice(0, 800)}`);
+  return parsed.data;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Checks
+// ---------------------------------------------------------------------------------------------------
+
+interface RunCtx {
+  req: JudgeRequest;
+  target: TargetSandbox;
+  tester: Sandbox;
+  compose: (...args: string[]) => string[];
+  deadline: number;
+  log: (line: string) => void;
+}
+
+const isSimple = (m: CheckMeta) => m.steps.length === 1 && m.steps[0] !== undefined && "run" in m.steps[0];
+const stageRank = (m: CheckMeta) => STAGE_ORDER.indexOf(m.stage);
+
+async function runChecks(rc: RunCtx, metas: CheckMeta[]): Promise<Map<string, CheckResult>> {
+  const results = new Map<string, CheckResult>();
+  let batchNo = 0;
+
+  // Single-phase checks: one harness process per (stage, phase name), in stage order.
+  const simple = metas.filter(isSimple).sort((a, b) => stageRank(a) - stageRank(b));
+  const batches = new Map<string, CheckMeta[]>();
+  for (const m of simple) {
+    const phase = (m.steps[0] as { run: string }).run;
+    const key = `${m.stage}\u0000${phase}`;
+    batches.set(key, [...(batches.get(key) ?? []), m]);
+  }
+  for (const [key, batch] of batches) {
+    const phase = key.split("\u0000")[1] ?? "run";
+    rc.log(`  ${batch[0]?.stage}: ${batch.map((m) => m.id).join(", ")}`);
+    for (const r of await harnessRun(
+      rc,
+      batch.map((m) => m.id),
+      phase,
+      true,
+      batchNo++,
+    ))
+      results.set(r.id, r);
+  }
+
+  // Multi-step checks with judge actions run last, one at a time, because they disturb the app.
+  const phased = metas.filter((m) => !isSimple(m)).sort((a, b) => stageRank(a) - stageRank(b));
+  for (const m of phased) {
+    rc.log(
+      `  ${m.stage}: ${m.id} [${m.steps.map((s) => ("run" in s ? s.run : `<${s.action}>`)).join(" → ")}]`,
+    );
+    const env = { dbPaused: false, appDown: false };
+    const started = Date.now();
+    for (let i = 0; i < m.steps.length; i++) {
+      const step = m.steps[i];
+      if (!step) break;
+      const last = i === m.steps.length - 1;
+      if ("run" in step) {
+        const [r] = await harnessRun(rc, [m.id], step.run, last, batchNo++);
+        if (r) {
+          results.set(m.id, { ...r, durationMs: Date.now() - started });
+          break;
+        }
+        if (last) results.set(m.id, errorResult(m.id, "check produced no result in its final phase"));
+      } else {
+        const failure = await control(rc, step.action, m, env);
+        if (failure) {
+          results.set(m.id, { ...failure, durationMs: Date.now() - started });
+          break;
+        }
+        if (last)
+          results.set(m.id, errorResult(m.id, "check ends with an action instead of a phase (package bug)"));
+      }
+    }
+    await restore(rc, env);
+  }
+  return results;
+}
+
+function errorResult(id: string, message: string): CheckResult {
+  return { id, outcome: "ERROR", positiveControl: "NOT_APPLICABLE", message, durationMs: 0 };
+}
+
+async function harnessRun(
+  rc: RunCtx,
+  ids: string[],
+  phase: string,
+  final: boolean,
+  n: number,
+): Promise<CheckResult[]> {
+  const remaining = rc.deadline - Date.now();
+  if (remaining <= 0) return ids.map((id) => errorResult(id, "run exceeded the problem's total time limit"));
+  const out = `/work/out/${n}.json`;
+  const r = await rc.tester.exec(
+    [
+      ...HARNESS,
+      "run",
+      "--tests",
+      "/work/tests",
+      "--config",
+      "/work/config.json",
+      "--ids",
+      ids.join(","),
+      "--phase",
+      phase,
+      "--final",
+      final ? "1" : "0",
+      "--out",
+      out,
+    ],
+    { timeoutMs: Math.min(ids.length * PHASE_BUDGET_MS, remaining) },
+  );
+  if (r.exitCode !== 0) {
+    const why = r.timedOut ? "harness timed out" : `harness failed: ${tail(r.stderr, 8)}`;
+    return ids.map((id) => errorResult(id, why));
+  }
+  const raw = await rc.tester.readFile(out);
+  const parsed = raw === null ? null : CheckResultsFile.safeParse(JSON.parse(raw));
+  if (!parsed?.success) return ids.map((id) => errorResult(id, "harness produced an invalid results file"));
+  return parsed.data.results;
+}
+
+/** Perform a judge action between checker phases. Returns a result only if the check must end here. */
+async function control(
+  rc: RunCtx,
+  action: ControlAction,
+  m: CheckMeta,
+  env: { dbPaused: boolean; appDown: boolean },
+): Promise<CheckResult | null> {
+  const needsDb = action === "pause_db" || action === "unpause_db" || action === "dump_db";
+  if (needsDb && !rc.req.problem.services.includes("postgres")) {
+    return errorResult(m.id, `action ${action} needs the postgres backing service (package bug)`);
+  }
+  const exec = (args: string[], timeoutMs = 60_000) => rc.target.exec(rc.compose(...args), { timeoutMs });
+  const judgeFail = (what: string, r: { stderr: string }) =>
+    errorResult(m.id, `${what}: ${tail(r.stderr, 5)}`);
+
+  switch (action) {
+    case "kill_app": {
+      const r = await exec(["kill", "-s", "SIGKILL", "app"]);
+      if (r.exitCode !== 0) return judgeFail("kill_app failed", r);
+      env.appDown = true;
+      return null;
+    }
+    case "restart_app": {
+      const r = await exec(["start", "app"]);
+      if (r.exitCode !== 0) return judgeFail("restart_app failed", r);
+      const ok = await waitHealthy(rc.tester, rc.target.appUrl, rc.req.problem.limits.boot_seconds * 1000);
+      if (!ok) {
+        return {
+          id: m.id,
+          outcome: "FAIL",
+          positiveControl: "PASS",
+          message: `the app did not become healthy within ${rc.req.problem.limits.boot_seconds}s after a restart`,
+          durationMs: 0,
+        };
+      }
+      env.appDown = false;
+      return null;
+    }
+    case "pause_db": {
+      const r = await exec(["pause", POSTGRES_SERVICE]);
+      if (r.exitCode !== 0) return judgeFail("pause_db failed", r);
+      env.dbPaused = true;
+      return null;
+    }
+    case "unpause_db": {
+      const r = await exec(["unpause", POSTGRES_SERVICE]);
+      if (r.exitCode !== 0) return judgeFail("unpause_db failed", r);
+      env.dbPaused = false;
+      return null;
+    }
+    case "dump_db": {
+      const r = await exec(
+        ["exec", "-T", POSTGRES_SERVICE, "pg_dump", "-U", "epiq", "--data-only", "epiq"],
+        120_000,
+      );
+      if (r.exitCode !== 0) return judgeFail("dump_db failed", r);
+      await rc.tester.writeFile(`/work/state/${m.id}/db_dump.sql`, r.stdout);
+      return null;
+    }
+  }
+}
+
+/** Undo whatever a check left disturbed (it may have ended between a pause and an unpause). */
+async function restore(rc: RunCtx, env: { dbPaused: boolean; appDown: boolean }): Promise<void> {
+  if (env.dbPaused) await rc.target.exec(rc.compose("unpause", POSTGRES_SERVICE), { timeoutMs: 60_000 });
+  if (env.appDown) {
+    await rc.target.exec(rc.compose("start", "app"), { timeoutMs: 60_000 });
+    await waitHealthy(rc.tester, rc.target.appUrl, rc.req.problem.limits.boot_seconds * 1000);
+  }
+}
+
+function tail(text: string, lines: number): string {
+  return text.trimEnd().split("\n").slice(-lines).join("\n");
+}

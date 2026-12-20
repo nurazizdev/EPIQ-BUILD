@@ -44,7 +44,14 @@ export type Outcome = z.infer<typeof Outcome>;
 export const Severity = z.enum(["critical", "high", "medium", "low"]);
 export type Severity = z.infer<typeof Severity>;
 
-export const CheckStage = z.enum(["contract", "functional", "security", "performance", "reliability", "quality"]);
+export const CheckStage = z.enum([
+  "contract",
+  "functional",
+  "security",
+  "performance",
+  "reliability",
+  "quality",
+]);
 export type CheckStage = z.infer<typeof CheckStage>;
 
 export const SubmissionMode = z.enum(["PRETEST", "FULL", "CHANGE_REQUEST", "LOCAL"]);
@@ -79,7 +86,10 @@ export const CheckMeta = z
     title: z.string().min(1),
     publicMessage: z.string().min(1),
     severity: Severity.optional(),
-    cwe: z.string().regex(/^CWE-\d+$/).optional(),
+    cwe: z
+      .string()
+      .regex(/^CWE-\d+$/)
+      .optional(),
     asvs: z.string().optional(),
     blocking: z.boolean(),
     /** "base" checks are re-run in change-request rounds; failures there become REGRESSION. */
@@ -116,7 +126,9 @@ export type CheckResultsFile = z.infer<typeof CheckResultsFile>;
 // Problem package (problem.yaml, epiq/problem@1)
 // ---------------------------------------------------------------------------------------------
 
-const Localized = z.record(z.string(), z.string()).refine((v) => typeof v["en"] === "string", "en is required");
+const Localized = z
+  .record(z.string(), z.string())
+  .refine((v) => typeof v["en"] === "string", "en is required");
 
 export const ScoringWeights = z
   .object({
@@ -154,9 +166,7 @@ export const ProblemConfig = z
       })
       .strict(),
     scoring: ScoringWeights.default(ScoringWeights.parse({})),
-    subtasks: z
-      .array(z.object({ id: z.string(), points: z.number().positive() }).strict())
-      .default([]),
+    subtasks: z.array(z.object({ id: z.string(), points: z.number().positive() }).strict()).default([]),
   })
   .strict();
 export type ProblemConfig = z.infer<typeof ProblemConfig>;
@@ -189,6 +199,8 @@ export interface ScoredCheck extends CheckMeta {
   outcome: Outcome;
   positiveControl: CheckResult["positiveControl"];
   message?: string | undefined;
+  /** Request/response trail from the checker. Setters and local runs only; never shown during contests. */
+  evidence?: unknown;
   durationMs: number;
 }
 
@@ -215,3 +227,5 @@ export interface Report {
   checks: ScoredCheck[];
   timings: { startedAt: string; finishedAt: string; totalMs: number };
 }
+
+export * from "./runner.ts";

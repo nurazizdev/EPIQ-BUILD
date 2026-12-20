@@ -44,7 +44,12 @@ export function buildOverlay(input: OverlayInput): Overlay {
     overlay.services[POSTGRES_SERVICE] = {
       image: "postgres:16-alpine",
       environment: { POSTGRES_USER: db.user, POSTGRES_PASSWORD: password, POSTGRES_DB: db.database },
-      healthcheck: { test: ["CMD-SHELL", "pg_isready -U epiq -d epiq"], interval: "1s", timeout: "3s", retries: 60 },
+      healthcheck: {
+        test: ["CMD-SHELL", "pg_isready -U epiq -d epiq"],
+        interval: "1s",
+        timeout: "3s",
+        retries: 60,
+      },
       restart: "no",
     };
   }

@@ -16,7 +16,12 @@ const okGates: GateResult[] = [
   { gate: "boot", ok: true, durationMs: 1 },
 ];
 
-function check(id: string, stage: ScoredCheck["stage"], outcome: Outcome, extra: Partial<ScoredCheck> = {}): ScoredCheck {
+function check(
+  id: string,
+  stage: ScoredCheck["stage"],
+  outcome: Outcome,
+  extra: Partial<ScoredCheck> = {},
+): ScoredCheck {
   return {
     id,
     stage,
@@ -43,7 +48,14 @@ const allPass = [
 ];
 
 describe("computeVerdict", () => {
-  const cases: Array<{ name: string; gates?: GateResult[]; checks: ScoredCheck[]; mode?: SubmissionMode; verdict: string; detail?: string[] }> = [
+  const cases: Array<{
+    name: string;
+    gates?: GateResult[];
+    checks: ScoredCheck[];
+    mode?: SubmissionMode;
+    verdict: string;
+    detail?: string[];
+  }> = [
     { name: "everything passes", checks: allPass, verdict: "ACCEPTED" },
     {
       name: "intake gate fails first",
@@ -85,9 +97,21 @@ describe("computeVerdict", () => {
       verdict: "RELIABILITY_FAILURE",
       detail: ["R.race.spend"],
     },
-    { name: "functional failure -> WRONG_BEHAVIOR", checks: [check("F.a.one", "functional", "FAIL")], verdict: "WRONG_BEHAVIOR" },
-    { name: "contract failure", checks: [check("C.schema.conformance", "contract", "FAIL")], verdict: "CONTRACT_VIOLATION" },
-    { name: "performance failure", checks: [check("P.load.p95", "performance", "FAIL")], verdict: "PERFORMANCE_LIMIT_EXCEEDED" },
+    {
+      name: "functional failure -> WRONG_BEHAVIOR",
+      checks: [check("F.a.one", "functional", "FAIL")],
+      verdict: "WRONG_BEHAVIOR",
+    },
+    {
+      name: "contract failure",
+      checks: [check("C.schema.conformance", "contract", "FAIL")],
+      verdict: "CONTRACT_VIOLATION",
+    },
+    {
+      name: "performance failure",
+      checks: [check("P.load.p95", "performance", "FAIL")],
+      verdict: "PERFORMANCE_LIMIT_EXCEEDED",
+    },
     {
       name: "inconclusive security (positive control failed) is never secure -> WRONG_BEHAVIOR",
       checks: [check("F.a.one", "functional", "PASS"), check("S.authz.idor", "security", "INCONCLUSIVE")],
@@ -96,7 +120,14 @@ describe("computeVerdict", () => {
     },
     {
       name: "non-blocking failure does not change the verdict",
-      checks: [...allPass, check("S.auth.bruteforce", "security", "FAIL", { blocking: false, severity: "medium", cwe: "CWE-307" })],
+      checks: [
+        ...allPass,
+        check("S.auth.bruteforce", "security", "FAIL", {
+          blocking: false,
+          severity: "medium",
+          cwe: "CWE-307",
+        }),
+      ],
       verdict: "ACCEPTED",
     },
     {
@@ -107,20 +138,31 @@ describe("computeVerdict", () => {
     {
       name: "change request: old functional failure -> REGRESSION",
       mode: "CHANGE_REQUEST",
-      checks: [check("F.a.one", "functional", "FAIL"), check("F.cr.fx", "functional", "PASS", { origin: "cr1" })],
+      checks: [
+        check("F.a.one", "functional", "FAIL"),
+        check("F.cr.fx", "functional", "PASS", { origin: "cr1" }),
+      ],
       verdict: "REGRESSION",
     },
     {
       name: "change request: new-feature failure -> WRONG_BEHAVIOR",
       mode: "CHANGE_REQUEST",
-      checks: [check("F.a.one", "functional", "PASS"), check("F.cr.fx", "functional", "FAIL", { origin: "cr1" })],
+      checks: [
+        check("F.a.one", "functional", "PASS"),
+        check("F.cr.fx", "functional", "FAIL", { origin: "cr1" }),
+      ],
       verdict: "WRONG_BEHAVIOR",
     },
   ];
 
   for (const c of cases) {
     it(c.name, () => {
-      const out = computeVerdict({ mode: c.mode ?? "FULL", gates: c.gates ?? okGates, checks: c.checks, problem });
+      const out = computeVerdict({
+        mode: c.mode ?? "FULL",
+        gates: c.gates ?? okGates,
+        checks: c.checks,
+        problem,
+      });
       expect(out.verdict).toBe(c.verdict);
       if (c.detail) expect(out.detail).toEqual(c.detail);
     });
@@ -133,7 +175,10 @@ describe("computeScore", () => {
   });
 
   it("is all-or-nothing per subtask", () => {
-    const checks = [check("F.a.one", "functional", "PASS"), check("F.b.two", "functional", "FAIL", { group: "F2" })];
+    const checks = [
+      check("F.a.one", "functional", "PASS"),
+      check("F.b.two", "functional", "FAIL", { group: "F2" }),
+    ];
     expect(computeScore(checks, problem).functional).toBe(10); // F1 = 10 of 40 subtask points -> 40 * 10/40
   });
 
