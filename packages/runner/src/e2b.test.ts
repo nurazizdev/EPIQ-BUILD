@@ -41,8 +41,19 @@ type RunOpts = {
   onStdout?: (d: string) => void;
   onStderr?: (d: string) => void;
 };
-/** What a scripted command does: print, then exit with a code, or throw an SDK error. */
-type Outcome = { stdout?: string; stderr?: string; exitCode?: number; throws?: Error; advanceMs?: number };
+/**
+ * What a scripted command does: print, then exit with a code, or throw an SDK error, from wait() or, with
+ * `throwsAtStart`, before there is a handle. `killThrows` makes the handle's kill() fail.
+ */
+type Outcome = {
+  stdout?: string;
+  stderr?: string;
+  exitCode?: number;
+  throws?: Error;
+  throwsAtStart?: Error;
+  killThrows?: Error;
+  advanceMs?: number;
+};
 type Script = (cmd: string, opts: RunOpts) => Outcome;
 
 /** A stand-in for an e2b Sandbox: records every command, the network updates and the file writes. */
@@ -50,25 +61,40 @@ function fakeSandbox(script: Script = () => ({})) {
   const calls: { cmd: string; opts: RunOpts }[] = [];
   const writes: { path: string; opts: unknown }[] = [];
   const network: unknown[] = [];
-  /** Commands and network updates in the order they happened. */
+  /** Commands, kills and network updates in the order they happened. */
   const events: string[] = [];
+  const kills: string[] = [];
   const sbx = {
     sandboxId: "sbx-test",
     trafficAccessToken: "tok-123",
     getHost: (port: number) => `${port}-sbx-test.e2b.app`,
     commands: {
-      run: vi.fn(async (cmd: string, opts: RunOpts) => {
+      // exec starts every command as a handle (background: true) and waits on it.
+      run: vi.fn(async (cmd: string, opts: RunOpts & { background?: boolean }) => {
         calls.push({ cmd, opts });
         events.push(`run ${cmd}`);
+        if (opts.background !== true) throw new Error("exec must start commands as handles");
         const o = script(cmd, opts);
-        if (o.advanceMs) vi.setSystemTime(Date.now() + o.advanceMs);
-        if (o.stdout) opts.onStdout?.(o.stdout);
-        if (o.stderr) opts.onStderr?.(o.stderr);
-        if (o.throws) throw o.throws;
-        const exitCode = o.exitCode ?? 0;
-        const res = { exitCode, stdout: "", stderr: "" };
-        if (exitCode !== 0) throw new CommandExitError(res);
-        return res;
+        if (o.throwsAtStart) throw o.throwsAtStart;
+        return {
+          pid: calls.length,
+          wait: async () => {
+            if (o.advanceMs) vi.setSystemTime(Date.now() + o.advanceMs);
+            if (o.stdout) opts.onStdout?.(o.stdout);
+            if (o.stderr) opts.onStderr?.(o.stderr);
+            if (o.throws) throw o.throws;
+            const exitCode = o.exitCode ?? 0;
+            const res = { exitCode, stdout: "", stderr: "" };
+            if (exitCode !== 0) throw new CommandExitError(res);
+            return res;
+          },
+          kill: async () => {
+            kills.push(cmd);
+            events.push(`kill ${cmd}`);
+            if (o.killThrows) throw o.killThrows;
+            return true;
+          },
+        };
       }),
     },
     files: {
@@ -84,7 +110,7 @@ function fakeSandbox(script: Script = () => ({})) {
     }),
     kill: vi.fn(async () => true),
   };
-  return { sbx, calls, writes, network, events, asSdk: sbx as unknown as E2BSandbox };
+  return { sbx, calls, writes, network, events, kills, asSdk: sbx as unknown as E2BSandbox };
 }
 
 afterEach(() => {
@@ -117,6 +143,40 @@ describe("E2BBox.exec error mapping (F00)", () => {
     const f = fakeSandbox(() => ({ advanceMs: 30_000, throws: new TimeoutError("deadline_exceeded") }));
     const r = await new E2BBox(f.asSdk).exec(["sleep", "99"], { timeoutMs: 30_000 });
     expect(r).toMatchObject({ exitCode: 124, timedOut: true });
+    // The deadline only ends the stream: the process itself must be killed inside the sandbox.
+    expect(f.kills).toEqual(["sleep 99"]);
+  });
+
+  it("kills nothing when the command finishes, fails normally, or the sandbox is lost", async () => {
+    const f = fakeSandbox((cmd) =>
+      cmd === "false" ? { exitCode: 1 } : cmd === "lost" ? { throws: new SandboxUnreachableError("x") } : {},
+    );
+    const box = new E2BBox(f.asSdk);
+    await box.exec(["true"]);
+    await box.exec(["false"]);
+    await expect(box.exec(["lost"])).rejects.toThrow(/failed/);
+    expect(f.kills).toEqual([]);
+  });
+
+  it("throws a judge fault when a timed-out command cannot be killed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const f = fakeSandbox(() => ({
+      advanceMs: 30_000,
+      throws: new TimeoutError("deadline_exceeded"),
+      killThrows: new SandboxUnreachableError("gone"),
+    }));
+    await expect(new E2BBox(f.asSdk).exec(["sleep", "99"], { timeoutMs: 30_000 })).rejects.toThrow(
+      /could not kill timed-out sleep/,
+    );
+  });
+
+  it("throws a judge fault for an error before the command started, whatever the clock says", async () => {
+    // timeoutMs 0: any elapsed time counts as past the deadline, so only the missing handle makes this a fault.
+    const f = fakeSandbox(() => ({ throwsAtStart: new TimeoutError("deadline_exceeded") }));
+    await expect(new E2BBox(f.asSdk).exec(["true"], { timeoutMs: 0 })).rejects.toThrow(
+      /E2B exec in sbx-test failed/,
+    );
+    expect(f.kills).toEqual([]);
   });
 
   it.each([
@@ -344,6 +404,9 @@ describe("target daemon, firewall and lock (F02, F10, F11)", () => {
     const start = dockerdStartScript(["--debug"]);
     expect(start).toContain("systemctl stop docker.socket docker.service containerd.service");
     expect(start).toMatch(/pkill -x "\$p"/);
+    // A stale socket would make dockerd wait for a system containerd that is gone.
+    expect(start).toContain("/run/containerd/containerd.sock");
+    expect(start.indexOf("containerd.sock")).toBeLessThan(start.indexOf("setsid nohup dockerd"));
     expect(start).toContain(
       "setsid nohup dockerd --pidfile=/run/epiq-dockerd.pid --debug >> /var/log/dockerd.log",
     );

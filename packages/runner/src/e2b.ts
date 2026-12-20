@@ -21,6 +21,7 @@ import type {
   TargetSandbox,
 } from "@epiq/contracts";
 import {
+  type CommandHandle,
   CommandExitError,
   FileNotFoundError,
   Sandbox as E2BSandbox,
@@ -160,7 +161,8 @@ export const DOCKERD_LOG = "/var/log/dockerd.log";
  * Start the runner's own dockerd, after stopping any other. Ubuntu's docker.io package runs dockerd (and a separate
  * system containerd) under systemd. The template disables those units, but a snapshot can still carry a running
  * daemon, and one started by systemd would ignore our flags and log to journald. So stop them here: then the
- * daemon below is the only one, and with no system containerd it starts (and on shutdown stops) its own.
+ * daemon below is the only one, and with no system containerd it starts (and on shutdown stops) its own, under
+ * /var/lib/docker, the same one on every (re)start, so images built before the lock survive the restart after it.
  * Fully detached, so it outlives this command and its request timeout. Also used to restart the daemon.
  */
 export function dockerdStartScript(flags: readonly string[] = []): string {
@@ -175,7 +177,9 @@ export function dockerdStartScript(flags: readonly string[] = []): string {
     "    sleep 0.5",
     "  done",
     "done",
-    `rm -f ${DOCKERD_PIDFILE}`,
+    // dockerd uses a system containerd whenever this socket file exists, without checking anything answers on it;
+    // a stale one left by a killed containerd would make the start hang instead of starting its own.
+    `rm -f ${DOCKERD_PIDFILE} /run/containerd/containerd.sock`,
     `setsid nohup ${shellQuote(["dockerd", `--pidfile=${DOCKERD_PIDFILE}`, ...flags])} >> ${DOCKERD_LOG} 2>&1 < /dev/null &`,
   ].join("\n");
 }
@@ -432,8 +436,12 @@ export class E2BBox implements Sandbox {
       ...(truncated ? { truncated } : {}),
       durationMs: Date.now() - started,
     });
+    let handle: CommandHandle<undefined> | undefined;
     try {
-      const r = await this.sbx.commands.run(shellQuote(cmd), {
+      // Started as a handle so that a command past its deadline can be killed: the deadline (timeoutMs) only
+      // ends this client's stream, and envd keeps the process running (that is what commands.connect is for).
+      handle = await this.sbx.commands.run(shellQuote(cmd), {
+        background: true,
         user: "root",
         shell: SHELL,
         timeoutMs,
@@ -445,10 +453,24 @@ export class E2BBox implements Sandbox {
           stderr = append(stderr, d);
         },
       });
+      const r = await handle.wait();
       return result(r.exitCode, false);
     } catch (e) {
       if (e instanceof CommandExitError) return result(e.exitCode, false);
-      if (isCommandDeadline(e, Date.now() - started, timeoutMs)) return result(124, true);
+      if (handle && isCommandDeadline(e, Date.now() - started, timeoutMs)) {
+        // Kill it inside the sandbox, or a timed-out build, harness or load test would keep running into the next
+        // step. false only means it already exited; a kill that throws is a judge fault like any other.
+        // SPIKE: envd sends SIGKILL to this pid; check that the shell's children die with it.
+        try {
+          await handle.kill();
+        } catch (k) {
+          const why = k instanceof Error ? k.message : String(k);
+          throw new Error(`E2B exec in ${this.id}: could not kill timed-out ${cmd[0] ?? "?"}: ${why}`, {
+            cause: k,
+          });
+        }
+        return result(124, true);
+      }
       // Anything else is the judge's problem, never the contestant's: a sandbox that died, one we lost contact
       // with, or a request that never got going. Thrown, it ends the run as JUDGE_ERROR, not as a verdict.
       const why = e instanceof Error ? e.message : String(e);
