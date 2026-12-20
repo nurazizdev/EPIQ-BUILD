@@ -220,8 +220,16 @@ describe("materialize", () => {
     const patch =
       `diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+${outside.replace(/\\/g, "/")}\n\\ No newline at end of file\n` +
       `diff --git a/link/evil.txt b/link/evil.txt\nnew file mode 100644\n--- /dev/null\n+++ b/link/evil.txt\n@@ -0,0 +1 @@\n+owned\n`;
-    expect(() => materialize(patchedRef(baseDir(), patch))).toThrow();
+    // What matters: nothing lands outside. On POSIX git refuses ("beyond a symbolic link"); on Windows
+    // with core.symlinks=false it writes `link` as a plain file, so the second hunk fails differently.
+    let threw = false;
+    try {
+      materialize(patchedRef(baseDir(), patch)).cleanup();
+    } catch {
+      threw = true;
+    }
     expect(readdirSync(outside)).toEqual([]);
+    if (process.platform !== "win32") expect(threw).toBe(true);
   });
 
   it("applies relative to the temp copy even when the temp dir is inside a git repository", () => {
