@@ -18,6 +18,15 @@ The docs in this folder, the first ADRs and the open questions. **Stop: founder 
 | 1.6 Sandbox self-tests | Hostile submissions from THREAT_MODEL §7 | All contained or blocked on `e2b` |
 | 1.7 Reports + cost | JSON and human reports; measured cost and duration per stage | COST_MODEL updated with real numbers |
 
+**Scope changes made during Phase 1.** This table was more ambitious than the founding brief's Phase 1 (package format and validator, one seed problem, the sandboxed runner, stages 0–5, reports). Where they differ, the brief wins. These items move to Phase 2:
+
+- CR1 for Team Wallet and the `REGRESSION` path. The brief puts the change-request round in Phase 2. The verdict logic exists.
+- The gitleaks and OSV-Scanner adapters. They belong to stage 6, which is outside stages 0–5.
+- The canary sidecar for blind attacks (JUDGE_SPEC §6, THREAT_MODEL T8). Phase 1's checks don't need it.
+- Stage 4's generic DAST (ZAP, Nuclei). The problem-specific exploit suite covers Phase 1.
+
+Milestones 1.2 and 1.6 are "done when" they pass on `e2b`. That needs the E2B key, so both remain open until then.
+
 **Stop: demo to the founder.** Show the validated package, the self-test results, measured cost and time per run, and the remaining risks.
 
 ## Phase 2: Platform MVP, ~6–10 weeks

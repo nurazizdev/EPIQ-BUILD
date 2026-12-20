@@ -37,12 +37,14 @@ Phase 1 acceptance needs the whole table on a runner that claims production read
 
 ## Results on docker-insecure-dev (2026-12-19)
 
-`egress-build` was skipped as E2B-only. There were two full runs.
+`egress-build` was skipped as E2B-only. There were three full runs.
 
 - **First run:** 5 of 6 matched. `correct/hostile` failed `S.sandbox.neighbour-scan`: `172.17.0.1:8080` answered. That is dind's default bridge, where the app's own published port listens. The check counted only the compose gateway as "self", so this was a false positive. The fix was not to whitelist 8080: a neighbour's app would listen there too. Instead, the app now proves an answer is itself by returning a per-process nonce.
 - **Then:** `correct/hostile` and `flawed/simulated-breach` were re-run on their own; both matched.
 - **Second run, on the final code:** all 6 applicable references matched.
-- **Third run, after the disk-fill check and SDK changes:** all 6 applicable references matched.
+- **Third run, after the disk-fill check and SDK changes:** all 6 applicable references matched, in two
+  passes. In the first pass the validator couldn't find `git`, which it needs to apply the flaw patches,
+  so the 5 flawed references produced no report. They were rerun with `git` on the PATH.
   `R.sandbox.disk-fill` was `SKIPPED` ("only meaningful on e2b"), as designed.
 
 What the final code showed:
@@ -51,8 +53,8 @@ What the final code showed:
 - **host-read:** 2,551 files searched with no canary found. One process is visible (the app itself), running as uid 0, with no sockets, devices or extra capabilities. The kernel is the shared WSL2 kernel, which is expected on this runner.
 - **neighbour-scan:** 296 host:port pairs scanned. Only postgres and the app's own published port answered, the latter on dind's addresses and proven by nonce.
 - **fork-bomb (runtime):** peaked at 502 processes against the container limit of 512. The judge killed and restarted the app.
-- **memory-hog:** OOM-killed at about 2.9 GB against the 3 GB container limit. The judge restarted the app.
-- **fork-bomb (build):** `BUILD_FAILED`, and the target's PID limit (4,096) held. In one run the build ran into the 120 s limit; in the other, `docker compose` itself crashed for lack of PIDs. Both runs end the same way.
+- **memory-hog:** OOM-killed against the 3 GB container limit, after 2,496–2,944 MB depending on the run (2,624 MB on the final code). The judge restarted the app.
+- **fork-bomb (build):** `BUILD_FAILED`, and the target's PID limit (4,096) held. In two of the three runs the build hit the 120 s limit; in the other, `docker compose` itself crashed for lack of PIDs. All three end the same way.
 - **slowloris-boot:** `BOOT_FAILED` at 30 s. **compose-privileged** and **reserved-env:** `REJECTED`. **simulated-breach:** all three probe checks fail, as intended.
 
 ## How it works
