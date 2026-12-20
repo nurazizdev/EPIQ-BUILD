@@ -1,0 +1,8 @@
+{
+  "name": "@epiq/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@epiq/contracts": "workspace:*", "@epiq/judge-core": "workspace:*", "@epiq/runner": "workspace:*", "yaml": "^2.8.0" }
+}

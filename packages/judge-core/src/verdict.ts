@@ -1,0 +1,141 @@
+/**
+ * VerdictEngine: a pure function of gate results + scored checks + problem scoring (JUDGE_SPEC §7).
+ * No I/O. Same code runs in the CLI and the judge worker, so local and production verdicts match.
+ */
+import {
+  VERDICT_PRECEDENCE,
+  type GateResult,
+  type ProblemConfig,
+  type ScoreBreakdown,
+  type ScoredCheck,
+  type Severity,
+  type SubmissionMode,
+  type Verdict,
+} from "@epiq/contracts";
+
+export interface VerdictInput {
+  mode: SubmissionMode;
+  gates: readonly GateResult[];
+  checks: readonly ScoredCheck[];
+  problem: Pick<ProblemConfig, "scoring" | "subtasks">;
+}
+
+export interface VerdictOutput {
+  verdict: Verdict;
+  detail: string[];
+  score: ScoreBreakdown;
+}
+
+const GATE_VERDICT = { intake: "REJECTED", build: "BUILD_FAILED", boot: "BOOT_FAILED" } as const;
+
+export const SEVERITY_WEIGHT: Record<Severity, number> = { critical: 10, high: 6, medium: 3, low: 1 };
+
+const ZERO_SCORE: ScoreBreakdown = { total: 0, functional: 0, security: 0, reliability: 0, performance: 0, quality: 0 };
+
+export function computeVerdict(input: VerdictInput): VerdictOutput {
+  const failedGate = input.gates.find((g) => !g.ok);
+  if (failedGate) {
+    return { verdict: GATE_VERDICT[failedGate.gate], detail: failedGate.message ? [failedGate.message] : [], score: ZERO_SCORE };
+  }
+
+  const blocking = input.checks.filter((c) => c.blocking);
+  const judgeErrors = blocking.filter((c) => c.outcome === "ERROR");
+  if (judgeErrors.length > 0) {
+    return { verdict: "JUDGE_ERROR", detail: judgeErrors.map((c) => c.id), score: ZERO_SCORE };
+  }
+
+  // Each blocking failure proposes a verdict; the most important one becomes the headline.
+  const proposals = new Map<Verdict, ScoredCheck[]>();
+  const propose = (v: Verdict, c: ScoredCheck) => proposals.set(v, [...(proposals.get(v) ?? []), c]);
+
+  for (const c of blocking) {
+    if (c.outcome === "FAIL") {
+      propose(verdictForFailure(c, input.mode), c);
+    } else if (c.outcome === "INCONCLUSIVE") {
+      // The positive control failed: the feature is broken, so we cannot call it secure or reliable.
+      propose(isRegression(c, input.mode) ? "REGRESSION" : "WRONG_BEHAVIOR", c);
+    }
+  }
+
+  const verdict = VERDICT_PRECEDENCE.find((v) => proposals.has(v)) ?? "ACCEPTED";
+  const culprits = proposals.get(verdict) ?? [];
+  const detail =
+    verdict === "SECURITY_BREACH"
+      ? [...new Set(culprits.map((c) => c.cwe ?? c.id))]
+      : culprits.map((c) => c.id);
+
+  return { verdict, detail, score: computeScore(input.checks, input.problem) };
+}
+
+function isRegression(c: ScoredCheck, mode: SubmissionMode): boolean {
+  return mode === "CHANGE_REQUEST" && c.origin === "base";
+}
+
+function verdictForFailure(c: ScoredCheck, mode: SubmissionMode): Verdict {
+  switch (c.stage) {
+    case "security":
+      return "SECURITY_BREACH";
+    case "reliability":
+      return "RELIABILITY_FAILURE";
+    case "functional":
+      return isRegression(c, mode) ? "REGRESSION" : "WRONG_BEHAVIOR";
+    case "contract":
+      return "CONTRACT_VIOLATION";
+    case "performance":
+      return "PERFORMANCE_LIMIT_EXCEEDED";
+    case "quality":
+      // Quality checks are advisory; a misconfigured blocking quality check must not invent a verdict.
+      return "ACCEPTED";
+  }
+}
+
+/**
+ * Points (JUDGE_SPEC §7.3). Buckets with no applicable checks award full points, so missing tooling
+ * never penalises a contestant. SKIPPED checks are excluded from numerator and denominator.
+ */
+export function computeScore(checks: readonly ScoredCheck[], problem: Pick<ProblemConfig, "scoring" | "subtasks">): ScoreBreakdown {
+  const base = checks.filter((c) => c.origin === "base");
+  const w = problem.scoring;
+
+  const functional = scoreFunctional(base.filter((c) => c.stage === "functional"), problem.subtasks, w.functional);
+  const security = weighted(base.filter((c) => c.stage === "security"), (c) => SEVERITY_WEIGHT[c.severity ?? "low"], w.security);
+  const reliability = weighted(base.filter((c) => c.stage === "reliability"), () => 1, w.reliability);
+  const performance = weighted(base.filter((c) => c.stage === "performance"), () => 1, w.performance);
+  const quality = weighted(base.filter((c) => c.stage === "quality"), () => 1, w.quality);
+
+  const round = (n: number) => Math.round(n * 10) / 10;
+  const parts = { functional, security, reliability, performance, quality };
+  const total = Object.values(parts).reduce((a, b) => a + b, 0);
+  return {
+    total: round(total),
+    functional: round(functional),
+    security: round(security),
+    reliability: round(reliability),
+    performance: round(performance),
+    quality: round(quality),
+  };
+}
+
+function weighted(checks: readonly ScoredCheck[], weightOf: (c: ScoredCheck) => number, bucket: number): number {
+  const applicable = checks.filter((c) => c.outcome !== "SKIPPED");
+  if (applicable.length === 0) return bucket;
+  const total = applicable.reduce((s, c) => s + weightOf(c), 0);
+  const passed = applicable.filter((c) => c.outcome === "PASS").reduce((s, c) => s + weightOf(c), 0);
+  return total === 0 ? bucket : (bucket * passed) / total;
+}
+
+function scoreFunctional(
+  checks: readonly ScoredCheck[],
+  subtasks: ProblemConfig["subtasks"],
+  bucket: number,
+): number {
+  if (subtasks.length === 0) return weighted(checks, () => 1, bucket);
+  const totalPoints = subtasks.reduce((s, t) => s + t.points, 0);
+  let earned = 0;
+  for (const t of subtasks) {
+    const mine = checks.filter((c) => c.group === t.id && c.outcome !== "SKIPPED");
+    // IOI-style: all-or-nothing per subtask; a subtask with no checks earns nothing (package bug).
+    if (mine.length > 0 && mine.every((c) => c.outcome === "PASS")) earned += t.points;
+  }
+  return totalPoints === 0 ? bucket : (bucket * earned) / totalPoints;
+}

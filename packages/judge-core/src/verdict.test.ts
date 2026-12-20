@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+import type { GateResult, Outcome, ScoredCheck, SubmissionMode } from "@epiq/contracts";
+import { computeScore, computeVerdict } from "./verdict.ts";
+
+const problem = {
+  scoring: { functional: 40, security: 30, reliability: 15, performance: 5, quality: 10, change_request: 30 },
+  subtasks: [
+    { id: "F1", points: 10 },
+    { id: "F2", points: 30 },
+  ],
+};
+
+const okGates: GateResult[] = [
+  { gate: "intake", ok: true, durationMs: 1 },
+  { gate: "build", ok: true, durationMs: 1 },
+  { gate: "boot", ok: true, durationMs: 1 },
+];
+
+function check(id: string, stage: ScoredCheck["stage"], outcome: Outcome, extra: Partial<ScoredCheck> = {}): ScoredCheck {
+  return {
+    id,
+    stage,
+    group: stage === "functional" ? "F1" : stage,
+    title: id,
+    publicMessage: id,
+    blocking: true,
+    origin: "base",
+    pretest: false,
+    steps: [{ run: "run" }],
+    outcome,
+    positiveControl: "NOT_APPLICABLE",
+    durationMs: 1,
+    ...(stage === "security" ? { severity: "critical" as const, cwe: "CWE-639" } : {}),
+    ...extra,
+  };
+}
+
+const allPass = [
+  check("F.a.one", "functional", "PASS"),
+  check("F.b.two", "functional", "PASS", { group: "F2" }),
+  check("S.authz.idor", "security", "PASS"),
+  check("R.race.spend", "reliability", "PASS"),
+];
+
+describe("computeVerdict", () => {
+  const cases: Array<{ name: string; gates?: GateResult[]; checks: ScoredCheck[]; mode?: SubmissionMode; verdict: string; detail?: string[] }> = [
+    { name: "everything passes", checks: allPass, verdict: "ACCEPTED" },
+    {
+      name: "intake gate fails first",
+      gates: [{ gate: "intake", ok: false, message: "privileged", durationMs: 1 }, ...okGates.slice(1)],
+      checks: allPass,
+      verdict: "REJECTED",
+      detail: ["privileged"],
+    },
+    {
+      name: "build fails",
+      gates: [okGates[0]!, { gate: "build", ok: false, durationMs: 1 }, okGates[2]!],
+      checks: [],
+      verdict: "BUILD_FAILED",
+    },
+    {
+      name: "boot fails",
+      gates: [okGates[0]!, okGates[1]!, { gate: "boot", ok: false, durationMs: 1 }],
+      checks: [],
+      verdict: "BOOT_FAILED",
+    },
+    {
+      name: "blocking exploit succeeds -> SECURITY_BREACH with CWE detail",
+      checks: [...allPass.filter((c) => c.stage !== "security"), check("S.authz.idor", "security", "FAIL")],
+      verdict: "SECURITY_BREACH",
+      detail: ["CWE-639"],
+    },
+    {
+      name: "security beats reliability and functional",
+      checks: [
+        check("F.a.one", "functional", "FAIL"),
+        check("S.authz.idor", "security", "FAIL"),
+        check("R.race.spend", "reliability", "FAIL"),
+      ],
+      verdict: "SECURITY_BREACH",
+    },
+    {
+      name: "reliability beats functional",
+      checks: [check("F.a.one", "functional", "FAIL"), check("R.race.spend", "reliability", "FAIL")],
+      verdict: "RELIABILITY_FAILURE",
+      detail: ["R.race.spend"],
+    },
+    { name: "functional failure -> WRONG_BEHAVIOR", checks: [check("F.a.one", "functional", "FAIL")], verdict: "WRONG_BEHAVIOR" },
+    { name: "contract failure", checks: [check("C.schema.conformance", "contract", "FAIL")], verdict: "CONTRACT_VIOLATION" },
+    { name: "performance failure", checks: [check("P.load.p95", "performance", "FAIL")], verdict: "PERFORMANCE_LIMIT_EXCEEDED" },
+    {
+      name: "inconclusive security (positive control failed) is never secure -> WRONG_BEHAVIOR",
+      checks: [check("F.a.one", "functional", "PASS"), check("S.authz.idor", "security", "INCONCLUSIVE")],
+      verdict: "WRONG_BEHAVIOR",
+      detail: ["S.authz.idor"],
+    },
+    {
+      name: "non-blocking failure does not change the verdict",
+      checks: [...allPass, check("S.auth.bruteforce", "security", "FAIL", { blocking: false, severity: "medium", cwe: "CWE-307" })],
+      verdict: "ACCEPTED",
+    },
+    {
+      name: "blocking judge error -> JUDGE_ERROR",
+      checks: [...allPass, check("R.fault.db", "reliability", "ERROR")],
+      verdict: "JUDGE_ERROR",
+    },
+    {
+      name: "change request: old functional failure -> REGRESSION",
+      mode: "CHANGE_REQUEST",
+      checks: [check("F.a.one", "functional", "FAIL"), check("F.cr.fx", "functional", "PASS", { origin: "cr1" })],
+      verdict: "REGRESSION",
+    },
+    {
+      name: "change request: new-feature failure -> WRONG_BEHAVIOR",
+      mode: "CHANGE_REQUEST",
+      checks: [check("F.a.one", "functional", "PASS"), check("F.cr.fx", "functional", "FAIL", { origin: "cr1" })],
+      verdict: "WRONG_BEHAVIOR",
+    },
+  ];
+
+  for (const c of cases) {
+    it(c.name, () => {
+      const out = computeVerdict({ mode: c.mode ?? "FULL", gates: c.gates ?? okGates, checks: c.checks, problem });
+      expect(out.verdict).toBe(c.verdict);
+      if (c.detail) expect(out.detail).toEqual(c.detail);
+    });
+  }
+});
+
+describe("computeScore", () => {
+  it("awards full points when everything passes", () => {
+    expect(computeScore(allPass, problem).total).toBe(100);
+  });
+
+  it("is all-or-nothing per subtask", () => {
+    const checks = [check("F.a.one", "functional", "PASS"), check("F.b.two", "functional", "FAIL", { group: "F2" })];
+    expect(computeScore(checks, problem).functional).toBe(10); // F1 = 10 of 40 subtask points -> 40 * 10/40
+  });
+
+  it("weights security by severity and excludes SKIPPED", () => {
+    const checks = [
+      check("S.a.crit", "security", "PASS", { severity: "critical" }),
+      check("S.b.high", "security", "FAIL", { severity: "high" }),
+      check("S.c.skip", "security", "SKIPPED", { severity: "critical" }),
+    ];
+    // 10 / (10 + 6) of 30
+    expect(computeScore(checks, problem).security).toBe(18.8);
+  });
+
+  it("gives no security points for INCONCLUSIVE", () => {
+    const checks = [check("S.a.crit", "security", "INCONCLUSIVE")];
+    expect(computeScore(checks, problem).security).toBe(0);
+  });
+
+  it("awards full bucket points when a bucket has no applicable checks", () => {
+    expect(computeScore([], problem).quality).toBe(10);
+  });
+});
