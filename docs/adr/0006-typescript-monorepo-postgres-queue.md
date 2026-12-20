@@ -11,7 +11,7 @@ The team is small, and AI-assisted development benefits from one language with s
 
 - **Monorepo:** a pnpm workspace with strict TypeScript, ESLint plus import-boundary rules, Prettier and Vitest.
 - **Web:** Next.js. **API:** NestJS on the Fastify adapter. NestJS modules map one-to-one to the boundaries in ADR-0002.
-- **Database:** Postgres 16+. **Queue:** pg-boss (Graphile Worker is the alternative; see LICENSES.md). There's **no Redis and no Temporal** until a measured need appears.
+- **Database:** Postgres 16+. **Queue:** pg-boss (MIT; Graphile Worker, also MIT, is the alternative). There's **no Redis and no Temporal** until a measured need appears.
 - **Schemas** (problem.yaml, check results, reports) live in `packages/contracts` as Zod schemas, which generate JSON Schema for setters and checkers in other languages.
 - The ORM choice (Drizzle vs Prisma) is deferred to a Phase 2 ADR.
 

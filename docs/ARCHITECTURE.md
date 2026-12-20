@@ -35,7 +35,7 @@ flowchart LR
 | `target-image/` | Dockerfile → E2B template | Guest for the target sandbox: Docker Engine and Compose, registry-proxy configuration, egress probe |
 | `tools/cli` (`epiq`) | Node.js | `epiq problem validate`, `epiq judge --public-only`, `epiq submit` |
 | Postgres | 16+ | All relational data and the job queue (pg-boss); see [ADR-0006](adr/0006-typescript-monorepo-postgres-queue.md) |
-| Object storage | S3-compatible (cloud S3/R2; a local S3 emulator in development, see LICENSES.md) | Snapshots, packages, logs, evidence, reports; content-addressed |
+| Object storage | S3-compatible (managed S3/R2 in production; **SeaweedFS** locally, not MinIO; see LICENSES.md) | Snapshots, packages, logs, evidence, reports; content-addressed |
 | Registry proxy | Pull-through caches (npm, PyPI, Go, Maven, crates, Debian/Alpine, base images) | The only build-time egress; speeds builds and enforces the allowlist |
 
 ## 4. Life of a submission

@@ -1,6 +1,6 @@
 # ADR-0011: OpenSkill (Plackett-Luce) for contest ratings
 
-- **Status:** Proposed (Phase 2). The library licence must be verified in LICENSES.md first.
+- **Status:** Proposed (Phase 2). Licence verified: openskill.js and openskill.py are both MIT (LICENSES.md).
 - **Date:** 2026-12-19
 
 ## Context

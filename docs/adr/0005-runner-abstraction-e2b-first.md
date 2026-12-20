@@ -19,7 +19,7 @@ The founder's laptop has KVM in WSL2 but no Docker yet.
 - **Phase 1 backends:**
   - `e2b`: the production candidate. Three sandboxes per run: target, tester and static.
   - `docker-insecure-dev`: local only. It refuses to start in production.
-- **Phase 3:** a `firecracker` backend on bare metal (e.g. Hetzner) when E2B spend passes about $1–1.5k/month, or when we want hypervisor-level crash tests. E2B's self-host option is one path there.
+- **Phase 3:** a `firecracker` backend on bare metal (e.g. Hetzner) when E2B spend passes about $1–1.5k/month, or when we want hypervisor-level crash tests. E2B's self-host option is one path there: the runtime is Apache-2.0, and "E2B Embed" needs no licence key. But Embed is **single-node**. Multi-node self-hosting was retired in September 2026 and now goes through E2B enterprise. Beyond one box, that means several independent Embed nodes, or our own Firecracker orchestration.
 - Network policy: allowlist during the build, then `updateNetwork` to deny-all, then an egress probe on every run.
 
 ## Consequences
