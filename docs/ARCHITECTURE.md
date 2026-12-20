@@ -154,7 +154,7 @@ docs/            this folder; ADRs in docs/adr/
 
 | Environment | Runner | Notes |
 |---|---|---|
-| **Founder's laptop** (Windows 11; WSL2 Ubuntu with `/dev/kvm` present; Docker not yet installed) | `docker-insecure-dev` inside WSL2 | Install Docker Engine in WSL2. KVM in WSL2 also allows Firecracker experiments later. WSL is currently capped at ~7 GB RAM; raise it to 10–12 GB in `.wslconfig`. |
+| **Founder's laptop** (Windows 11; WSL2 Ubuntu 26.04 with systemd and `/dev/kvm`) | `docker-insecure-dev`: Docker 29.1.3 and Compose 2.40 inside WSL2, from Ubuntu's own packages because Docker's apt repo has no 26.04 builds yet. `.wslconfig` memory is 10 GB. | Node and pnpm run **on Windows only**; never run `pnpm install` from WSL against `/mnt/e`. The CLI reaches Docker through `EPIQ_DOCKER_CMD="wsl.exe -d Ubuntu -- docker"`. Each sandbox is a privileged `docker:dind` container, mirroring E2B's VM-with-Docker shape. Files are uploaded as tar streams over `docker exec -i`. KVM in WSL2 also allows Firecracker experiments later. |
 | **CI** (GitHub Actions or similar) | `docker-insecure-dev` for unit and integration tests; `e2b` for nightly self-tests | Self-tests from THREAT_MODEL §7 must pass on `e2b` |
 | **Staging / production** | `e2b` (Phase 1–2), then self-hosted Firecracker on bare metal (Phase 3+, cost-driven) | Platform on a managed container host plus managed Postgres. Judge workers on their own small VMs with no database network path. |
 

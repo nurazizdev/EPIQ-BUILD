@@ -2,7 +2,7 @@
 
 > Each question has a recommendation. **Questions 1–4 block Phase 1.** The rest can be settled during Phase 1 or before Phase 2.
 
-## Blocking Phase 1
+## Blocking Phase 1 (✅ all four approved by the founder on 2026-12-19)
 
 | # | Question | Recommendation | Why |
 |---|---|---|---|

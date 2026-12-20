@@ -1,6 +1,6 @@
 # ADR-0008: Team Wallet is the Phase 1 vertical-slice problem
 
-- **Status:** Proposed (founder to confirm)
+- **Status:** Accepted, approved by the founder on 2026-12-19, including TypeScript and Python reference solutions
 - **Date:** 2026-12-19
 
 ## Context

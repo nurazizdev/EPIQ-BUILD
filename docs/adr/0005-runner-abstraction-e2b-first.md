@@ -1,6 +1,6 @@
 # ADR-0005: Runner abstraction; E2B first, self-hosted Firecracker later
 
-- **Status:** Proposed. Needs founder approval: E2B is a paid service, though Phase 1 fits in its $100 free credit.
+- **Status:** Accepted, approved by the founder on 2026-12-19. The interface stays provisional until the E2B spike has run.
 - **Date:** 2026-12-19
 
 ## Context
