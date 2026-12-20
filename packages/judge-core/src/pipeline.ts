@@ -66,7 +66,13 @@ export interface JudgeRequest {
 export interface JudgeOutcome {
   report: Report;
   /** Build output / app logs for package authors and local runs. Never shown to contestants during contests. */
-  debug: { buildLog?: string; appLogs?: string; error?: string };
+  debug: {
+    buildLog?: string;
+    appLogs?: string;
+    error?: string;
+    /** Sandboxes or networks that could not be destroyed (they may have leaked). */
+    cleanupError?: string;
+  };
 }
 
 const STAGE_ORDER: readonly CheckStage[] = [
@@ -91,6 +97,8 @@ export function newRunId(): string {
 }
 
 class JudgeError extends Error {}
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
   const runId = req.runId ?? newRunId();
@@ -183,8 +191,8 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
         ? tgt.exec(["docker", "pull", "-q", POSTGRES_IMAGE], { timeoutMs: 300_000 })
         : Promise.resolve(null),
     ]);
-    if (pull && pull.exitCode !== 0)
-      throw new JudgeError(`could not pull ${POSTGRES_IMAGE}: ${pull.stderr.trim().slice(-300)}`);
+    // The contestant's build result comes first: a build that exhausts the target's PIDs or memory also
+    // breaks the judge's concurrent pull, and that run is BUILD_FAILED, not JUDGE_ERROR.
     if (build.exitCode !== 0) {
       debug.buildLog = tail(build.stdout + build.stderr, 200);
       const why = build.timedOut
@@ -193,6 +201,8 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
       gate("build", false, since, why);
       return finish();
     }
+    if (pull && pull.exitCode !== 0)
+      throw new JudgeError(`could not pull ${POSTGRES_IMAGE}: ${pull.stderr.trim().slice(-300)}`);
     gate("build", true, since);
 
     const tester = await testerP;
@@ -278,9 +288,19 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     return finish({ verdict: "JUDGE_ERROR", detail: [message] });
   } finally {
     if (!req.keepSandboxes) {
+      // The verdict stands, but a sandbox or network that could not be removed is reported, not swallowed.
+      const leaks: string[] = [];
       const tester = testerP ? await testerP : undefined;
-      if (tester && !(tester instanceof Error)) await tester.destroy().catch(() => undefined);
-      if (target) await target.destroy().catch(() => undefined);
+      if (tester && !(tester instanceof Error))
+        await tester.destroy().catch((e: unknown) => leaks.push(`tester ${tester.id}: ${errorText(e)}`));
+      if (target) {
+        const t = target;
+        await t.destroy().catch((e: unknown) => leaks.push(`target ${t.id}: ${errorText(e)}`));
+      }
+      if (leaks.length > 0) {
+        debug.cleanupError = leaks.join("; ");
+        log(`cleanup failed: ${debug.cleanupError}`);
+      }
     }
   }
 }
@@ -324,20 +344,30 @@ async function runIntake(
 
 async function setupTester(req: JudgeRequest, runId: string, target: TargetSandbox): Promise<Sandbox> {
   const tester = await req.runner.createTester({ runId, target });
-  await tester.uploadDir(req.sdkDir, "/work/sdk", { ignore: (p) => p.endsWith(".test.ts") });
-  await tester.uploadDir(req.testsDir, "/work/tests");
-  if (req.contractDir) await tester.uploadDir(req.contractDir, "/work/contract");
-  await tester.writeFile("/work/package.json", JSON.stringify({ type: "module", private: true }));
-  await tester.writeFile(
-    "/work/config.json",
-    JSON.stringify({
-      baseUrl: target.appUrl,
-      seed: randomInt(1, 2 ** 31),
-      headers: target.appHeaders,
-      slo: computeSlos(req.problem, req.calibration, req.runner.runnerClass),
-    }),
-  );
-  return tester;
+  try {
+    await tester.uploadDir(req.sdkDir, "/work/sdk", { ignore: (p) => p.endsWith(".test.ts") });
+    await tester.uploadDir(req.testsDir, "/work/tests");
+    if (req.contractDir) await tester.uploadDir(req.contractDir, "/work/contract");
+    await tester.writeFile("/work/package.json", JSON.stringify({ type: "module", private: true }));
+    await tester.writeFile(
+      "/work/config.json",
+      JSON.stringify({
+        baseUrl: target.appUrl,
+        seed: randomInt(1, 2 ** 31),
+        headers: target.appHeaders,
+        slo: computeSlos(req.problem, req.calibration, req.runner.runnerClass),
+      }),
+    );
+    return tester;
+  } catch (e) {
+    // judge() only ever sees the error, never this sandbox, so it is destroyed here or not at all.
+    if (req.keepSandboxes) throw e;
+    const destroyed = await tester.destroy().then(
+      () => "",
+      (d: unknown) => `; destroying tester ${tester.id} also failed: ${errorText(d)}`,
+    );
+    throw new Error(`${errorText(e)}${destroyed}`, { cause: e });
+  }
 }
 
 /** Poll GET /health from the tester (uses /work/config.json for the URL and headers). */

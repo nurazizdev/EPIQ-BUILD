@@ -1,0 +1,254 @@
+/**
+ * judge() end to end against a scripted fake runner: gates, control actions, restore and cleanup.
+ * No Docker; every sandbox command is matched by its argv and answered from a script.
+ */
+import { describe, expect, it } from "vitest";
+import {
+  ProblemConfig,
+  type CheckMeta,
+  type ExecOptions,
+  type ExecResult,
+  type Runner,
+  type Sandbox,
+  type TargetSandbox,
+} from "@epiq/contracts";
+import { judge, type JudgeOutcome } from "./pipeline.ts";
+
+type Reply = Partial<ExecResult> | undefined;
+type Script = (cmd: readonly string[], opts: ExecOptions) => Reply | Promise<Reply>;
+
+const ok = (stdout = ""): Reply => ({ exitCode: 0, stdout });
+const fail = (stderr = "boom", exitCode = 1): Reply => ({ exitCode, stderr });
+
+class FakeBox implements Sandbox {
+  readonly id: string;
+  readonly calls: string[][] = [];
+  readonly files = new Map<string, string>();
+  destroyed = 0;
+  script: Script;
+  failUpload?: (remoteDir: string) => boolean;
+  failDestroy = false;
+
+  constructor(id: string, script: Script) {
+    this.id = id;
+    this.script = script;
+  }
+
+  async exec(cmd: readonly string[], opts: ExecOptions = {}): Promise<ExecResult> {
+    this.calls.push([...cmd]);
+    const r = await this.script(cmd, opts);
+    return { exitCode: 0, stdout: "", stderr: "", timedOut: false, durationMs: 1, ...r };
+  }
+
+  async uploadDir(_localDir: string, remoteDir: string): Promise<void> {
+    if (this.failUpload?.(remoteDir)) throw new Error(`upload to ${remoteDir} failed`);
+  }
+
+  async writeFile(remotePath: string, content: string): Promise<void> {
+    this.files.set(remotePath, content);
+  }
+
+  async readFile(remotePath: string): Promise<string | null> {
+    return this.files.get(remotePath) ?? null;
+  }
+
+  async destroy(): Promise<void> {
+    this.destroyed += 1;
+    if (this.failDestroy) throw new Error("rm -f failed");
+  }
+}
+
+class FakeTarget extends FakeBox implements TargetSandbox {
+  readonly appUrl = "http://target:8080";
+  readonly appHeaders = {};
+  async lockNetwork(): Promise<void> {}
+}
+
+/** The arguments after the compose file flags, or null for a non-compose command. */
+function composeArgs(cmd: readonly string[]): string[] | null {
+  if (cmd[0] !== "docker" || cmd[1] !== "compose") return null;
+  const i = cmd.indexOf("/work/epiq.overlay.yaml");
+  return i < 0 ? null : cmd.slice(i + 1);
+}
+
+const isDbUp = (a: string[]) => a[0] === "up" && a.includes("epiq-postgres");
+const isAppUp = (a: string[]) => a[0] === "up" && !a.includes("epiq-postgres");
+const isExecDb = (a: string[], tool: string) =>
+  a[0] === "exec" && a.includes("epiq-postgres") && a.includes(tool);
+
+function meta(id: string, stage: CheckMeta["stage"], steps: CheckMeta["steps"]): CheckMeta {
+  return {
+    id,
+    stage,
+    group: stage === "functional" ? "F1" : stage,
+    title: id,
+    publicMessage: id,
+    blocking: true,
+    origin: "base",
+    pretest: false,
+    steps,
+    ...(stage === "security" ? { severity: "critical" as const, cwe: "CWE-256" } : {}),
+  };
+}
+
+const FUNCTIONAL = meta("F.basic.works", "functional", [{ run: "run" }]);
+const DURABILITY = meta("R.durability.kill", "reliability", [
+  { run: "setup" },
+  { action: "kill_app" },
+  { action: "restart_app" },
+  { run: "verify" },
+]);
+const DUMP = meta("S.storage.plaintext", "security", [
+  { run: "setup" },
+  { action: "dump_db" },
+  { run: "verify" },
+]);
+const DB_PAUSE = meta("R.fault.db-pause", "reliability", [
+  { run: "setup" },
+  { action: "pause_db" },
+  { run: "during" },
+  { action: "unpause_db" },
+  { run: "recovery" },
+]);
+
+function arg(cmd: readonly string[], flag: string): string {
+  const i = cmd.indexOf(flag);
+  return i < 0 ? "" : (cmd[i + 1] ?? "");
+}
+
+interface Setup {
+  compose?: string;
+  metas?: CheckMeta[];
+  /** Answers target commands; return undefined to fall back to success. */
+  target?: (cmd: readonly string[], compose: string[] | null) => Reply | Promise<Reply>;
+  /** Answers `harness health`; default healthy. */
+  health?: (n: number) => Reply;
+  /** Outcome of a check's final phase; default PASS. */
+  outcome?: (id: string, phase: string) => "PASS" | "FAIL";
+  services?: ("postgres" | never)[];
+  bootSeconds?: number;
+}
+
+interface Harness {
+  run: () => Promise<JudgeOutcome>;
+  target: FakeTarget;
+  tester: FakeBox;
+  composeCalls: () => string[][];
+  logs: string[];
+}
+
+function setup(s: Setup = {}): Harness {
+  const metas = s.metas ?? [FUNCTIONAL];
+  let healthCalls = 0;
+  const target = new FakeTarget("target-1", (cmd) => s.target?.(cmd, composeArgs(cmd)) ?? ok());
+  const tester: FakeBox = new FakeBox("tester-1", (cmd) => {
+    const sub = cmd[3];
+    if (sub === "health") return s.health?.(healthCalls++) ?? ok(JSON.stringify({ ok: true }));
+    if (sub === "list") return ok(JSON.stringify(metas));
+    if (sub === "run") {
+      const ids = arg(cmd, "--ids").split(",");
+      const phase = arg(cmd, "--phase");
+      const final = arg(cmd, "--final") === "1";
+      const results = final
+        ? ids.map((id) => ({
+            id,
+            outcome: s.outcome?.(id, phase) ?? "PASS",
+            positiveControl: "PASS",
+            durationMs: 1,
+          }))
+        : [];
+      tester.files.set(arg(cmd, "--out"), JSON.stringify({ schema: "epiq/check-results@1", results }));
+      return ok();
+    }
+    return ok();
+  });
+  const runner: Runner = {
+    runnerClass: "fake",
+    createTarget: async () => target,
+    createTester: async () => tester,
+  };
+  const compose = s.compose ?? "services:\n  app:\n    build: .\n";
+  const problem = ProblemConfig.parse({
+    schema: "epiq/problem@1",
+    id: "p",
+    title: { en: "P" },
+    difficulty: "easy",
+    kind: "api",
+    services: s.services ?? ["postgres"],
+    limits: { boot_seconds: s.bootSeconds ?? 90 },
+    subtasks: [{ id: "F1", points: 10 }],
+  });
+  const logs: string[] = [];
+  return {
+    target,
+    tester,
+    logs,
+    composeCalls: () => target.calls.map(composeArgs).filter((a): a is string[] => a !== null),
+    run: () =>
+      judge({
+        runner,
+        mode: "FULL",
+        problem,
+        problemVersion: "v1",
+        submission: {
+          dir: "/nonexistent",
+          listFiles: async () => ({
+            entries: [
+              { path: "compose.yaml", type: "file", size: compose.length },
+              { path: "Dockerfile", type: "file", size: 20 },
+            ],
+            truncated: false,
+          }),
+          readFile: async (rel) =>
+            rel === "compose.yaml" ? compose : rel === "Dockerfile" ? "FROM node:24-alpine\n" : null,
+        },
+        testsDir: "/tests",
+        sdkDir: "/sdk",
+        runId: "r1",
+        log: (l) => logs.push(l),
+      }),
+  };
+}
+
+const outcomeOf = (o: JudgeOutcome, id: string) => o.report.checks.find((c) => c.id === id);
+
+describe("build gate", () => {
+  it("a failed build stays BUILD_FAILED even when the concurrent postgres pull also failed", async () => {
+    const h = setup({
+      target: (cmd, a) => {
+        if (cmd[1] === "pull") return fail("fork: resource temporarily unavailable");
+        if (a?.[0] === "build") return fail("RUN step failed");
+      },
+    });
+    const o = await h.run();
+    expect(o.report.verdict).toBe("BUILD_FAILED");
+  });
+
+  it("a failed pull after a successful build is a judge error", async () => {
+    const h = setup({ target: (cmd) => (cmd[1] === "pull" ? fail("registry unreachable") : undefined) });
+    const o = await h.run();
+    expect(o.report.verdict).toBe("JUDGE_ERROR");
+    expect(o.report.verdictDetail.join(" ")).toMatch(/could not pull/);
+  });
+});
+
+describe("sandbox cleanup", () => {
+  it("destroys the tester when its setup fails after it was created", async () => {
+    const h = setup();
+    h.tester.failUpload = (dir) => dir === "/work/tests";
+    const o = await h.run();
+    expect(o.report.verdict).toBe("JUDGE_ERROR");
+    expect(o.report.verdictDetail.join(" ")).toMatch(/tester setup failed/);
+    expect(h.tester.destroyed).toBe(1);
+    expect(h.target.destroyed).toBe(1);
+  });
+
+  it("reports sandboxes that could not be destroyed", async () => {
+    const h = setup();
+    h.target.failDestroy = true;
+    const o = await h.run();
+    expect(o.report.verdict).toBe("ACCEPTED");
+    expect(o.debug.cleanupError).toMatch(/target target-1: rm -f failed/);
+    expect(h.tester.destroyed).toBe(1);
+  });
+});
