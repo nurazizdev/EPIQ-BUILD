@@ -101,6 +101,12 @@ pretest:                       # which checks run in PRETEST mode
 **As implemented in Phase 1:**
 
 - **Patch format.** Flawed references are usually a small `flaw.patch` against `reference/correct/ts`, applied with `git apply` into a temp directory. A directory with its own `compose.yaml` is also accepted.
+- **`expected.yaml` fields:**
+  - `verdict`: the exact expected verdict.
+  - `failing`: check ids that must fail. For gate verdicts such as `REJECTED` or `BUILD_FAILED`, use `[]`.
+  - `note`: why this reference is flawed.
+  - `base` (optional): the correct reference the patch applies to. Defaults to `correct/ts`.
+  - `runners` (optional): the runner classes the reference proves something on, e.g. `[e2b]` for a build-egress test that needs the build allowlist. Elsewhere, validation skips it and says so.
 - **References.** Beyond the six above (`flawed/in-memory` uses an embedded in-process Postgres), the package has **detection references**. Each one is a one-line-scale flaw that trips one otherwise-unproven check, for example `alg-none`, `sqli-cursor`, `history-idor`, `viewer-can-transfer` and `no-db-timeouts`.
 - **Lint rule.** `epiq problem lint` warns when a blocking security or reliability check isn't expected to fail by any flawed reference. Such a check has never been shown to detect anything and might pass vacuously.
 

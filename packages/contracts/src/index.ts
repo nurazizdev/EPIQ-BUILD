@@ -178,6 +178,13 @@ export const ExpectedOutcome = z
     /** Every check id that must FAIL (or be INCONCLUSIVE). No other blocking check may fail. */
     failing: z.array(z.string()).default([]),
     note: z.string().optional(),
+    /** Reference a `flaw.patch` applies to (default "correct/ts"). */
+    base: z.string().optional(),
+    /**
+     * Runner classes this reference is meaningful on (default: all). E.g. a build-egress test needs a
+     * runner that enforces the build allowlist, which docker-insecure-dev does not.
+     */
+    runners: z.array(z.string()).optional(),
   })
   .strict();
 export type ExpectedOutcome = z.infer<typeof ExpectedOutcome>;

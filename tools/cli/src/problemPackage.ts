@@ -82,10 +82,13 @@ export function loadPackage(pkgDir: string): ProblemPackage {
       const expected = ExpectedOutcome.parse(parse(readFileSync(join(d, "expected.yaml"), "utf8")));
       const patch = join(d, "flaw.patch");
       if (existsSync(patch)) {
+        const base = expected.base ?? "correct/ts";
+        if (!/^correct\/[\w.-]+$/.test(base) || !existsSync(join(dir, "reference", ...base.split("/"))))
+          throw new Error(`flawed/${name}: base ${base} is not an existing correct/<name> reference`);
         references.push({
           name: `flawed/${name}`,
           kind: "flawed",
-          dir: join(correctRoot, "ts"),
+          dir: join(dir, "reference", ...base.split("/")),
           patch,
           expected,
         });

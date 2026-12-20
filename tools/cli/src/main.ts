@@ -8,12 +8,20 @@
  *
  * Uses the docker-insecure-dev runner: NOT a security boundary, never run untrusted code with it.
  */
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { SubmissionMode, type Report } from "@epiq/contracts";
-import { compareToExpected, judge, newRunId, type JudgeOutcome } from "@epiq/judge-core";
+import {
+  compareToExpected,
+  defaultSubmissionIgnore,
+  judge,
+  manifestFromDir,
+  newRunId,
+  readSubmissionFile,
+  type JudgeOutcome,
+} from "@epiq/judge-core";
 import { DockerDevRunner } from "@epiq/runner";
 import { c, formatReport, verdictColor } from "./format.ts";
 import {
@@ -28,6 +36,8 @@ import {
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const SDK_DIR = join(ROOT, "packages", "checker-sdk", "src");
 const RUNS_DIR = join(ROOT, ".epiq", "runs");
+/** Strings that must never appear in a report (see judge-selftest). */
+const CANARY = /EPIQ-(?:LOG)?CANARY-[0-9a-f]{24}/;
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -73,10 +83,8 @@ async function runJudge(
     problemVersion: pkg.version,
     submission: {
       dir: submissionDir,
-      readFile: async (rel) => {
-        const p = join(submissionDir, ...rel.split("/"));
-        return existsSync(p) ? readFileSync(p, "utf8") : null;
-      },
+      listFiles: async () => manifestFromDir(submissionDir, defaultSubmissionIgnore),
+      readFile: async (rel) => readSubmissionFile(submissionDir, rel),
     },
     testsDir: pkg.testsDir,
     sdkDir: SDK_DIR,
@@ -148,10 +156,13 @@ async function validateSnapshot(dir: string): Promise<number> {
     return 1;
   }
   const only = values.only?.split(",").map((s) => s.trim());
-  const refs = pkg.references.filter((r) => !only || only.includes(r.name));
+  const runner = makeRunner();
+  const selected = pkg.references.filter((r) => !only || only.includes(r.name));
+  const refs = selected.filter((r) => !r.expected.runners || r.expected.runners.includes(runner.runnerClass));
+  for (const r of selected.filter((x) => !refs.includes(x)))
+    console.log(c.dim(`- ${r.name}: skipped (meaningful only on ${r.expected.runners?.join(", ")})`));
   const repeat = Math.max(1, Number(values.repeat));
   const jobs = Math.max(1, Number(values.jobs));
-  const runner = makeRunner();
   await runner.ensureInfra();
 
   const queue: { ref: Reference; attempt: number }[] = [];
@@ -178,6 +189,11 @@ async function validateSnapshot(dir: string): Promise<number> {
                 run.problems.push(`correct reference: ${ch.id} was ${ch.outcome}`);
             }
           }
+          // Canaries are planted by self-test checks (and may be by any package): seeing one in a report
+          // means hidden data reached what a contestant can read.
+          const leak = JSON.stringify(outcome.report).match(CANARY);
+          if (leak)
+            run.problems.push(`report contains a canary (${leak[0]}): hidden data leaked into the report`);
           if (run.problems.length && outcome.debug.error) run.problems.push(outcome.debug.error);
         } finally {
           src.cleanup();

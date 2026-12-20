@@ -27,6 +27,7 @@ export const DIND_IMAGE = "docker:29-dind";
 export const TESTER_IMAGE = "epiq/tester:dev";
 const INFRA_NETWORK = "epiq-infra";
 const MIRROR = "epiq-registry-mirror";
+const TARGET_PIDS_LIMIT = 4096;
 
 export interface DockerDevRunnerOptions {
   /** Command prefix for the Docker CLI. Default: $EPIQ_DOCKER_CMD, else `wsl.exe -d Ubuntu --exec docker` on Windows, else `docker`. */
@@ -163,8 +164,15 @@ export class DockerDevRunner implements Runner {
         INFRA_NETWORK,
         "--memory",
         `${o.memoryGib}g`,
+        // No swap: the memory limit is the limit, as in a microVM.
+        "--memory-swap",
+        `${o.memoryGib}g`,
         "--cpus",
         String(o.vcpu),
+        // Bounds everything in the target, including `docker build` RUN steps, which compose pids_limit
+        // does not cover. A fork bomb exhausts this budget, not the WSL kernel's.
+        "--pids-limit",
+        String(TARGET_PIDS_LIMIT),
         "-e",
         "DOCKER_TLS_CERTDIR=",
         DIND_IMAGE,

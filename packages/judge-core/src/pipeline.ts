@@ -29,6 +29,7 @@ import {
   isSafeRelativePath,
   type ComposeAnalysis,
 } from "./composeProfile.ts";
+import { checkManifest, type SubmissionManifest } from "./intake.ts";
 import { POSTGRES_SERVICE, buildOverlay } from "./overlay.ts";
 import { computeVerdict } from "./verdict.ts";
 import { JUDGE_VERSION } from "./version.ts";
@@ -41,6 +42,8 @@ export interface JudgeRequest {
   submission: {
     /** Local directory uploaded into the target sandbox. */
     dir: string;
+    /** Every entry of the submission, symlinks not followed (stage 0 checks it before reading anything). */
+    listFiles(): Promise<SubmissionManifest>;
     /** Read a file of the submission by POSIX path relative to its root; null if missing. */
     readFile(relPath: string): Promise<string | null>;
   };
@@ -268,6 +271,8 @@ async function runIntake(
   req: JudgeRequest,
 ): Promise<{ errors: string[]; analysis?: ComposeAnalysis; composeFile: string }> {
   let composeFile = "compose.yaml";
+  const repoErrors = checkManifest(await req.submission.listFiles());
+  if (repoErrors.length > 0) return { errors: repoErrors, composeFile };
   let text = await req.submission.readFile(composeFile);
   if (text === null) {
     composeFile = "compose.yml";
