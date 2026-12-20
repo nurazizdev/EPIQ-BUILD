@@ -140,6 +140,8 @@ export function createContext(opts: {
   /** Sent with every request (runner-specific, e.g. sandbox traffic tokens). Not recorded as evidence. */
   headers?: Record<string, string>;
   slo?: Slo | null;
+  /** Aborted by the harness when the phase hits its time cap: in-flight work should stop. */
+  signal?: AbortSignal;
 }): {
   ctx: Ctx;
   evidence: EvidenceEntry[];
