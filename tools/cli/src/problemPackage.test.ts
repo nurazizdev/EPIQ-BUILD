@@ -24,6 +24,7 @@ import {
   packageVersion,
   sdkVersion,
   snapshot,
+  uncommittedFiles,
   type ProblemPackage,
   type Reference,
 } from "./problemPackage.ts";
@@ -120,6 +121,24 @@ describe("packageVersion", () => {
     expect(packageVersion(d)).toBe(v);
     write(d, ".idea/x.xml", "1");
     expect(packageVersion(d)).not.toBe(v);
+  });
+});
+
+describe("uncommittedFiles", () => {
+  it("lists staged and untracked package files but not ignored ones", () => {
+    const d = gitPackage();
+    git(d, "add", "problem.yaml");
+    write(d, ".idea/workspace.xml", "<x/>");
+    write(d, "dir with space/new file.txt", "1");
+    const files = uncommittedFiles(d);
+    expect(files).not.toBeNull();
+    expect([...(files ?? [])].sort()).toEqual([
+      ".gitignore",
+      "dir with space/new file.txt",
+      "problem.yaml",
+      "reference/correct/ts/server.mjs",
+      "tests/a.check.ts",
+    ]);
   });
 });
 

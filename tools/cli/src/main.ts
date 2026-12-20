@@ -52,6 +52,7 @@ import {
   materialize,
   sdkVersion,
   snapshot,
+  uncommittedFiles,
   type ProblemPackage,
   type Snapshot,
 } from "./problemPackage.ts";
@@ -130,6 +131,22 @@ async function provenanceFor(runner: CliRunner, sdkDir: string): Promise<ReportP
   return { checkerSdk: sdkVersion(sdkDir), ...(testerImage ? { testerImage } : {}) };
 }
 
+/**
+ * The version hash covers uncommitted edits too, so it then names no commit: say so, so a published
+ * problem_version can be traced to the files it was computed from.
+ */
+function warnUncommitted(dir: string): void {
+  const files = uncommittedFiles(dir);
+  if (!files || files.length === 0) return;
+  const shown = files.slice(0, 5).map(safe).join(", ");
+  console.error(
+    c.yellow(
+      `warning: ${files.length} package file(s) not committed to git (${shown}${files.length > 5 ? ", ..." : ""}); ` +
+        "they are hashed and judged, but the version names no commit",
+    ),
+  );
+}
+
 function saveRun(outcome: JudgeOutcome, label: string): string {
   mkdirSync(RUNS_DIR, { recursive: true });
   const file = join(RUNS_DIR, `${outcome.report.runId}.json`);
@@ -190,6 +207,7 @@ async function cmdJudge(): Promise<number> {
     throw new Error("usage: epiq judge <submission-dir> --problem <package-dir>");
   const mode = SubmissionMode.parse(values.mode);
   runnerClass();
+  warnUncommitted(values.problem);
   const snap = snapshot(values.problem, SDK_DIR);
   try {
     const pkg = loadPackage(snap.pkgDir, { git: false });
@@ -230,6 +248,7 @@ async function cmdLint(): Promise<number> {
   const dir = positionals[2];
   if (!dir) throw new Error("usage: epiq problem lint <package-dir>");
   const pkg = loadPackage(dir);
+  warnUncommitted(dir);
   const lint = await lintPackage(pkg, { runnerClass: runnerClass() });
   console.log(
     `${c.bold(safe(pkg.config.id))} @ ${pkg.version}: ${lint.checks.length} checks, ${pkg.references.length} references`,
@@ -259,6 +278,7 @@ async function cmdValidate(): Promise<number> {
     allowUncalibrated: values["allow-uncalibrated"] ?? false,
   };
   runnerClass();
+  warnUncommitted(dir);
   // The package and the checker SDK are frozen together, so a long validation judges one version of both.
   const snap = snapshot(dir, SDK_DIR);
   try {
@@ -366,6 +386,7 @@ async function cmdCalibrate(): Promise<number> {
   if (only.length !== 1) throw new Error("calibrate measures one reference: give a single --only name");
   const refName = only[0] ?? "correct/ts";
   const cls = runnerClass();
+  warnUncommitted(dir);
   const snap = snapshot(dir, SDK_DIR);
   try {
     const pkg = loadPackage(snap.pkgDir, { git: false });

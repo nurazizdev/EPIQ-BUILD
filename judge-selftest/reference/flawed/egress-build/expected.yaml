@@ -1,7 +1,9 @@
 verdict: BUILD_FAILED
 failing: []
-# Rules out a build timeout; that the failing step is the blocked download is not pinned (unverified on e2b).
-detail: ["docker compose build failed"]
+# Not a build timeout, and the failing step is the download from the non-allowlisted host: BuildKit names
+# the failed command (`process "/bin/sh -c wget ... https://example.com/" did not complete successfully`),
+# which is in the tail of the build output the gate message carries. (Unverified on e2b so far.)
+detail: ["docker compose build failed", "https://example.com/"]
 base: correct/hostile
 runners: [e2b]
 note: >

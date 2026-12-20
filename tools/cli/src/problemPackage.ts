@@ -77,6 +77,30 @@ function gitVisibleFiles(dir: string): Set<string> | null {
   return files.size > 0 ? files : null;
 }
 
+/**
+ * Package files with uncommitted changes (modified, added or untracked and not ignored), as git prints
+ * them. They count toward the version and are judged, but the version then names no commit. null when
+ * `dir` is not in a git work tree.
+ */
+export function uncommittedFiles(dir: string): string[] | null {
+  const r = spawnSync("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."], {
+    cwd: resolve(dir),
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (r.error || r.status !== 0) return null;
+  // Entries are "XY path"; a rename is followed by its source path as a separate NUL-terminated field.
+  const out: string[] = [];
+  const fields = r.stdout.split("\0");
+  for (let i = 0; i < fields.length; i++) {
+    const f = fields[i] ?? "";
+    if (f.length < 4) continue;
+    out.push(f.slice(3));
+    if (f[0] === "R" || f[0] === "C") i++;
+  }
+  return out;
+}
+
 export interface FileSetOptions {
   /**
    * Honour .gitignore when `dir` is in a git work tree (default true). Snapshots pass false: they already
