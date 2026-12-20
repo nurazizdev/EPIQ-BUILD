@@ -320,6 +320,10 @@ describe("health probe: unhealthy app vs. probe failure", () => {
     const o = await h.run();
     expect(o.report.verdict).toBe("RELIABILITY_FAILURE");
     expect(outcomeOf(o, DURABILITY.id)?.outcome).toBe("FAIL");
+    // Boot and restart_app probe /health; restore does not start the services again and wait a second
+    // boot budget for the same answer.
+    expect(h.tester.calls.filter((c) => c[3] === "health")).toHaveLength(2);
+    expect(h.composeCalls().filter((a) => a[0] === "start")).toHaveLength(1);
   });
 });
 

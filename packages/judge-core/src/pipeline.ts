@@ -583,6 +583,9 @@ async function control(
       // A probe failure throws JudgeError: the judge, not the app, failed here.
       const health = await waitHealthy(rc.tester, rc.req.problem.limits.boot_seconds * 1000);
       if (health !== "healthy") {
+        // The services were started; an app that stays unhealthy is its own failure. restore() would only
+        // start them again and wait another boot budget for the same answer.
+        env.appDown = false;
         return {
           id: m.id,
           outcome: "FAIL",
