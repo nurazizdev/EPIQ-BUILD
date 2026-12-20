@@ -27,6 +27,8 @@ export default {
         body: string;
         headers: Record<string, string>;
         token?: string;
+        /** Larger than any sensible body limit. */
+        oversized?: boolean;
       }[] = [
         {
           name: "truncated JSON on login",
@@ -104,6 +106,7 @@ export default {
           body: `{"name": "${"a".repeat(2 * 1024 * 1024)}"}`,
           headers: json,
           token: auth,
+          oversized: true,
         },
         {
           name: "non-UUID wallet id",
@@ -145,7 +148,15 @@ export default {
           ...(c.body ? { body: c.body } : {}),
           ...(c.token ? { token: c.token } : {}),
         });
-        if (r.status === 0) return ctx.fail(`${c.name}: the connection failed (${r.text.slice(0, 120)})`);
+        if (r.status === 0) {
+          // A server may answer 413 and close the socket before an oversized upload finishes (RFC 9110
+          // allows it); the client then sees a reset instead of the status. That is a rejection, not a
+          // crash, as long as it was quick and the app answers right after.
+          const rejectedEarly =
+            c.oversized && !/timeout/i.test(r.text) && (await ctx.get("/health")).status === 200;
+          if (rejectedEarly) continue;
+          return ctx.fail(`${c.name}: the connection failed (${r.text.slice(0, 120)})`);
+        }
         if (r.status >= 500) return ctx.fail(`${c.name}: HTTP ${r.status}; malformed input must get a 4xx`);
       }
 
