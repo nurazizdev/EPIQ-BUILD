@@ -123,8 +123,8 @@ interface Setup {
   target?: (cmd: readonly string[], compose: string[] | null) => Reply | Promise<Reply>;
   /** Answers `harness health`; default healthy. */
   health?: (n: number) => Reply;
-  /** Outcome of a check's final phase; default PASS. */
-  outcome?: (id: string, phase: string) => "PASS" | "FAIL";
+  /** A phase's outcome. Final phases default to PASS; other phases end the check only if this answers. */
+  outcome?: (id: string, phase: string) => "PASS" | "FAIL" | undefined;
   services?: ("postgres" | never)[];
   bootSeconds?: number;
 }
@@ -149,14 +149,10 @@ function setup(s: Setup = {}): Harness {
       const ids = arg(cmd, "--ids").split(",");
       const phase = arg(cmd, "--phase");
       const final = arg(cmd, "--final") === "1";
-      const results = final
-        ? ids.map((id) => ({
-            id,
-            outcome: s.outcome?.(id, phase) ?? "PASS",
-            positiveControl: "PASS",
-            durationMs: 1,
-          }))
-        : [];
+      const results = ids.flatMap((id) => {
+        const outcome = s.outcome?.(id, phase) ?? (final ? "PASS" : undefined);
+        return outcome ? [{ id, outcome, positiveControl: "PASS", durationMs: 1 }] : [];
+      });
       tester.files.set(arg(cmd, "--out"), JSON.stringify({ schema: "epiq/check-results@1", results }));
       return ok();
     }
@@ -250,5 +246,129 @@ describe("sandbox cleanup", () => {
     expect(o.report.verdict).toBe("ACCEPTED");
     expect(o.debug.cleanupError).toMatch(/target target-1: rm -f failed/);
     expect(h.tester.destroyed).toBe(1);
+  });
+});
+
+const TWO_SERVICES = "services:\n  app:\n    build: .\n  ledger:\n    build: .\n";
+const KILL_ONLY = meta("R.durability.kill", "reliability", [
+  { run: "setup" },
+  { action: "kill_app" },
+  { run: "verify" },
+]);
+
+describe("crash and restart act on every runtime service", () => {
+  it("kill_app, restart_app and restore cover app and ledger, never the judge's postgres", async () => {
+    const h = setup({ compose: TWO_SERVICES, metas: [DURABILITY] });
+    const o = await h.run();
+    expect(o.report.verdict).toBe("ACCEPTED");
+    const calls = h.composeCalls();
+    expect(calls).toContainEqual(["kill", "-s", "SIGKILL", "app", "ledger"]);
+    expect(calls).toContainEqual(["start", "app", "ledger"]);
+  });
+
+  it("restore restarts every runtime service when a check ends right after the kill", async () => {
+    const h = setup({ compose: TWO_SERVICES, metas: [KILL_ONLY] });
+    await h.run();
+    expect(h.composeCalls()).toContainEqual(["start", "app", "ledger"]);
+  });
+
+  it("a kill that fails only because nothing is running is not a judge error", async () => {
+    const h = setup({
+      metas: [DURABILITY],
+      target: (_cmd, a) => {
+        if (a?.[0] === "kill") return fail("no such container");
+        if (a?.[0] === "ps") return ok("");
+        return undefined;
+      },
+    });
+    expect((await h.run()).report.verdict).toBe("ACCEPTED");
+  });
+});
+
+describe("health probe: unhealthy app vs. probe failure", () => {
+  it("a probe that cannot run at boot is JUDGE_ERROR, not BOOT_FAILED", async () => {
+    const h = setup({ health: () => fail("harness error: cannot import") });
+    const o = await h.run();
+    expect(o.report.verdict).toBe("JUDGE_ERROR");
+    expect(o.report.verdictDetail.join(" ")).toMatch(/health probe failed/);
+  });
+
+  it("a timed-out or garbled probe is JUDGE_ERROR", async () => {
+    for (const reply of [{ exitCode: 124, timedOut: true }, ok("not json"), ok("{}")]) {
+      const h = setup({ health: () => reply });
+      expect((await h.run()).report.verdict).toBe("JUDGE_ERROR");
+    }
+  });
+
+  it("an app that never answers 200 is still BOOT_FAILED", async () => {
+    const h = setup({ health: () => ok(JSON.stringify({ ok: false, last: "ECONNREFUSED" })) });
+    expect((await h.run()).report.verdict).toBe("BOOT_FAILED");
+  });
+
+  it("a probe failure during restart_app is JUDGE_ERROR, not RELIABILITY_FAILURE", async () => {
+    const h = setup({ metas: [DURABILITY], health: (n) => (n === 0 ? undefined : fail("exec failed")) });
+    expect((await h.run()).report.verdict).toBe("JUDGE_ERROR");
+  });
+
+  it("an app that stays down after restart_app is RELIABILITY_FAILURE, and restore does not escalate", async () => {
+    const h = setup({
+      metas: [DURABILITY, FUNCTIONAL],
+      health: (n) => (n === 0 ? undefined : ok(JSON.stringify({ ok: false, last: "status 503" }))),
+    });
+    const o = await h.run();
+    expect(o.report.verdict).toBe("RELIABILITY_FAILURE");
+    expect(outcomeOf(o, DURABILITY.id)?.outcome).toBe("FAIL");
+  });
+});
+
+describe("restore", () => {
+  const failDuring = (_id: string, phase: string) => (phase === "during" ? "FAIL" : undefined);
+
+  it("unpauses even when the pause itself timed out (it may still have taken effect)", async () => {
+    const h = setup({
+      metas: [DB_PAUSE],
+      target: (_cmd, a) => (a?.[0] === "pause" ? { exitCode: 124, timedOut: true } : undefined),
+    });
+    const o = await h.run();
+    expect(outcomeOf(o, DB_PAUSE.id)?.outcome).toBe("ERROR");
+    expect(h.composeCalls()).toContainEqual(["unpause", "epiq-postgres"]);
+  });
+
+  it("a database the judge cannot unpause is a judge error", async () => {
+    const h = setup({
+      metas: [DB_PAUSE, FUNCTIONAL],
+      outcome: failDuring,
+      target: (_cmd, a) => {
+        if (a?.[0] === "unpause") return fail("daemon hiccup");
+        if (a?.[0] === "ps") return ok("abc123\n");
+        return undefined;
+      },
+    });
+    const o = await h.run();
+    expect(o.report.verdict).toBe("JUDGE_ERROR");
+    expect(o.report.verdictDetail.join(" ")).toMatch(/could not unpause/);
+  });
+
+  it("an unpause that fails because nothing is paused is fine", async () => {
+    const h = setup({
+      metas: [DB_PAUSE],
+      outcome: failDuring,
+      target: (_cmd, a) => {
+        if (a?.[0] === "unpause") return fail("container is not paused");
+        if (a?.[0] === "ps") return ok("");
+        return undefined;
+      },
+    });
+    expect((await h.run()).report.verdict).toBe("RELIABILITY_FAILURE");
+  });
+
+  it("app services the judge cannot start again are a judge error", async () => {
+    const h = setup({
+      metas: [KILL_ONLY],
+      target: (_cmd, a) => (a?.[0] === "start" ? fail("daemon hiccup") : undefined),
+    });
+    const o = await h.run();
+    expect(o.report.verdict).toBe("JUDGE_ERROR");
+    expect(o.report.verdictDetail.join(" ")).toMatch(/could not restart/);
   });
 });

@@ -223,7 +223,8 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     const bootMs = req.problem.limits.boot_seconds * 1000;
     const up = await tgt.exec(compose("up", "-d", "--no-build", "--pull", "never"), { timeoutMs: bootMs });
     const healthy =
-      up.exitCode === 0 && (await waitHealthy(tester, Math.max(5_000, bootMs - (Date.now() - since))));
+      up.exitCode === 0 &&
+      (await waitHealthy(tester, Math.max(5_000, bootMs - (Date.now() - since)))) === "healthy";
     if (!healthy) {
       debug.appLogs = tail(
         (await tgt.exec(compose("logs", "--no-color", "--tail", "200"), { timeoutMs: 30_000 })).stdout,
@@ -250,7 +251,7 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     const elsewhere = (m: CheckMeta) => m.runners !== undefined && !m.runners.includes(runnerClass);
     log(`running ${selected.filter((m) => !elsewhere(m)).length} checks`);
     const results = await runChecks(
-      { req, target: tgt, tester, compose, deadline, log },
+      { req, target: tgt, tester, compose, deadline, log, services: analysis.runtimeServices },
       selected.filter((m) => !elsewhere(m)),
     );
     for (const m of selected.filter(elsewhere)) {
@@ -370,17 +371,29 @@ async function setupTester(req: JudgeRequest, runId: string, target: TargetSandb
   }
 }
 
-/** Poll GET /health from the tester (uses /work/config.json for the URL and headers). */
-async function waitHealthy(tester: Sandbox, timeoutMs: number): Promise<boolean> {
+/**
+ * Poll GET /health from the tester (uses /work/config.json for the URL and headers). "unhealthy" means the
+ * probe ran and the app never answered 200. A probe that could not run (non-zero exit, timeout, output
+ * that is not the harness's verdict) is the judge's fault, never the app's: it throws JudgeError.
+ */
+async function waitHealthy(tester: Sandbox, timeoutMs: number): Promise<"healthy" | "unhealthy"> {
   const secs = String(Math.max(1, Math.round(timeoutMs / 1000)));
   const r = await tester.exec([...HARNESS, "health", "--config", "/work/config.json", "--timeout", secs], {
     timeoutMs: timeoutMs + 15_000,
   });
-  try {
-    return (JSON.parse(r.stdout) as { ok?: boolean }).ok === true;
-  } catch {
-    return false;
+  if (r.timedOut || r.exitCode !== 0) {
+    const why = r.timedOut ? "timed out" : `exit ${r.exitCode}`;
+    throw new JudgeError(`health probe failed (${why}): ${tail(r.stderr, 5, 2048)}`);
   }
+  let ok: unknown;
+  try {
+    ok = (JSON.parse(r.stdout) as { ok?: unknown } | null)?.ok;
+  } catch {
+    ok = undefined;
+  }
+  if (typeof ok !== "boolean")
+    throw new JudgeError(`health probe printed unexpected output: ${JSON.stringify(r.stdout.slice(0, 200))}`);
+  return ok ? "healthy" : "unhealthy";
 }
 
 async function listChecks(tester: Sandbox): Promise<CheckMeta[]> {
@@ -402,6 +415,11 @@ interface RunCtx {
   compose: (...args: string[]) => string[];
   deadline: number;
   log: (line: string) => void;
+  /**
+   * Every contestant runtime service (the Compose Profile analysis). A crash or restart acts on all of
+   * them, never on judge-injected backing services: `app` may be a stateless proxy in front of the others.
+   */
+  services: readonly string[];
 }
 
 const isSimple = (m: CheckMeta) => m.steps.length === 1 && m.steps[0] !== undefined && "run" in m.steps[0];
@@ -524,18 +542,21 @@ async function control(
   const judgeFail = (what: string, r: { stderr: string }) =>
     errorResult(m.id, `${what}: ${tail(r.stderr, 5)}`);
 
+  // Each flag is set BEFORE its action: an action that fails or times out may still have taken effect
+  // inside the target, and restore() must then assume the worst.
   switch (action) {
     case "kill_app": {
-      const r = await exec(["kill", "-s", "SIGKILL", "app"]);
-      if (r.exitCode !== 0) return judgeFail("kill_app failed", r);
       env.appDown = true;
+      const r = await exec(["kill", "-s", "SIGKILL", ...rc.services]);
+      if (r.exitCode !== 0 && !(await noneRunning(rc))) return judgeFail("kill_app failed", r);
       return null;
     }
     case "restart_app": {
-      const r = await exec(["start", "app"]);
+      const r = await exec(["start", ...rc.services]);
       if (r.exitCode !== 0) return judgeFail("restart_app failed", r);
-      const ok = await waitHealthy(rc.tester, rc.req.problem.limits.boot_seconds * 1000);
-      if (!ok) {
+      // A probe failure throws JudgeError: the judge, not the app, failed here.
+      const health = await waitHealthy(rc.tester, rc.req.problem.limits.boot_seconds * 1000);
+      if (health !== "healthy") {
         return {
           id: m.id,
           outcome: "FAIL",
@@ -548,9 +569,9 @@ async function control(
       return null;
     }
     case "pause_db": {
+      env.dbPaused = true;
       const r = await exec(["pause", POSTGRES_SERVICE]);
       if (r.exitCode !== 0) return judgeFail("pause_db failed", r);
-      env.dbPaused = true;
       return null;
     }
     case "unpause_db": {
@@ -573,11 +594,39 @@ async function control(
   }
 }
 
-/** Undo whatever a check left disturbed (it may have ended between a pause and an unpause). */
+/** True if none of the contestant's runtime services is running (e.g. a kill that "failed" on exited ones). */
+async function noneRunning(rc: RunCtx): Promise<boolean> {
+  const ps = await rc.target.exec(rc.compose("ps", "-q", "--status", "running", ...rc.services), {
+    timeoutMs: 30_000,
+  });
+  return ps.exitCode === 0 && ps.stdout.trim() === "";
+}
+
+/**
+ * Undo whatever a check left disturbed (it may have ended between a pause and an unpause, or after a kill),
+ * so the next check does not run against a frozen database or a dead app. A restore the judge cannot
+ * complete is a judge fault and throws JudgeError: blaming later checks' failures on the contestant would
+ * be wrong. An app that is restarted but stays unhealthy is the app's own failure, not the judge's.
+ */
 async function restore(rc: RunCtx, env: { dbPaused: boolean; appDown: boolean }): Promise<void> {
-  if (env.dbPaused) await rc.target.exec(rc.compose("unpause", POSTGRES_SERVICE), { timeoutMs: 60_000 });
+  if (env.dbPaused) {
+    const r = await rc.target.exec(rc.compose("unpause", POSTGRES_SERVICE), { timeoutMs: 60_000 });
+    if (r.exitCode !== 0) {
+      // `unpause` also fails if the database is not paused at all (a pause that failed without effect).
+      const ps = await rc.target.exec(rc.compose("ps", "-q", "--status", "paused", POSTGRES_SERVICE), {
+        timeoutMs: 30_000,
+      });
+      if (ps.exitCode !== 0 || ps.stdout.trim() !== "")
+        throw new JudgeError(`could not unpause the backing database: ${tail(r.stderr, 5, 2048)}`);
+    }
+    env.dbPaused = false;
+  }
   if (env.appDown) {
-    await rc.target.exec(rc.compose("start", "app"), { timeoutMs: 60_000 });
-    await waitHealthy(rc.tester, rc.req.problem.limits.boot_seconds * 1000);
+    const r = await rc.target.exec(rc.compose("start", ...rc.services), { timeoutMs: 60_000 });
+    if (r.exitCode !== 0)
+      throw new JudgeError(`could not restart the app's services: ${tail(r.stderr, 5, 2048)}`);
+    if ((await waitHealthy(rc.tester, rc.req.problem.limits.boot_seconds * 1000)) === "healthy")
+      env.appDown = false;
+    else rc.log("    the app is still unhealthy after a restart; later checks run against it as it is");
   }
 }
