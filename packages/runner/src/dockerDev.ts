@@ -322,7 +322,7 @@ export class DockerDevRunner implements Runner {
       ],
       "start tester sandbox",
     );
-    return new DockerSandbox(this, name);
+    return new DockerTester(this, name);
   }
 
   /** Remove every container and network left over from earlier runs. */
@@ -413,6 +413,31 @@ class DockerSandbox implements Sandbox {
     const r = await this.runner.dockerRun(["rm", "-f", "-v", this.id]);
     if (r.exitCode !== 0 && !isNotFound(r))
       throw new Error(`could not remove ${this.id}: ${(r.stderr || r.stdout).trim().slice(-300)}`);
+  }
+}
+
+/**
+ * The tester. busybox `timeout` kills only its direct child, so a harness that timed out could leave k6 or
+ * schemathesis children generating load into the next batch. The tester runs one command at a time, so
+ * after a timeout everything in it except PID 1 (`sleep infinity`) is killed.
+ */
+class DockerTester extends DockerSandbox {
+  protected override async execRaw(
+    cmd: readonly string[],
+    timeoutMs: number,
+    opts: { stdin?: SpawnOptions["stdin"]; maxOutput?: number },
+  ): Promise<ExecResult> {
+    const r = await super.execRaw(cmd, timeoutMs, opts);
+    if (r.timedOut) {
+      const k = await this.runner.dockerRun(["exec", this.id, "kill", "-9", "-1"], { timeoutMs: 15_000 });
+      // kill exits non-zero when nothing was left to kill; only a failed exec itself is worth noting.
+      if (k.timedOut || k.exitCode >= 125)
+        return {
+          ...r,
+          stderr: `${r.stderr}\n[could not kill leftover processes in ${this.id}: ${k.stderr.trim().slice(-200)}]`,
+        };
+    }
+    return r;
   }
 }
 

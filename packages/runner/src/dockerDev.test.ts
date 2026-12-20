@@ -122,6 +122,27 @@ describe("timeouts", () => {
     const r = await target.exec(["sleep", "9"], { timeoutMs: 500 });
     expect(r).toMatchObject({ exitCode: 124, timedOut: true });
   });
+
+  it("after a timed-out tester command, kills what it left behind there (never in the target)", async () => {
+    const { runner, calls } = fakeRunner(["exit137"]);
+    const tester = await runner.createTester({
+      runId: "r6",
+      target: await fakeRunner().runner.createTarget({ runId: "r6", vcpu: 2, memoryGib: 4 }),
+    });
+    expect(await tester.exec(["node", "harness.ts"], { timeoutMs: 500 })).toMatchObject({ timedOut: true });
+    expect(calls()).toContainEqual(["exec", "epiq-tester-r6", "kill", "-9", "-1"]);
+
+    // (Created on a healthy fake: the exit137 one would fail the inner-daemon probe.)
+    const target = await fakeRunner().runner.createTarget({ runId: "r7", vcpu: 2, memoryGib: 4 });
+    Object.assign(target, { runner });
+    const before = calls().length;
+    expect(await target.exec(["sleep", "9"], { timeoutMs: 500 })).toMatchObject({ timedOut: true });
+    expect(
+      calls()
+        .slice(before)
+        .some((c) => c.includes("kill")),
+    ).toBe(false);
+  });
 });
 
 describe("tarSource", () => {
