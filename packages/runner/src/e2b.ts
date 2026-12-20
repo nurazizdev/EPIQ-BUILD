@@ -18,7 +18,15 @@ import type {
   Sandbox,
   TargetSandbox,
 } from "@epiq/contracts";
-import { CommandExitError, FileNotFoundError, Sandbox as E2BSandbox, Template, TimeoutError } from "e2b";
+import {
+  CommandExitError,
+  FileNotFoundError,
+  Sandbox as E2BSandbox,
+  SandboxNotRunningError,
+  SandboxUnreachableError,
+  Template,
+  TimeoutError,
+} from "e2b";
 import { create as tarCreate } from "tar";
 
 export const E2B_RUNNER_CLASS = "e2b";
@@ -61,7 +69,27 @@ export function shellQuote(argv: readonly string[]): string {
   return argv.map((a) => (/^[\w/.,:=@%+-]+$/.test(a) ? a : `'${a.replaceAll("'", `'"'"'`)}'`)).join(" ");
 }
 
-class E2BBox implements Sandbox {
+/** How much earlier than `timeoutMs` a deadline may surface (timer granularity); far below any budget. */
+const DEADLINE_SLACK_MS = 1_000;
+
+/**
+ * Whether an error from `commands.run` means the command ran into its own `timeoutMs`, which is the
+ * submission's fault. In e2b@2.68.0 several unrelated failures are `TimeoutError`s too:
+ *   - SandboxNotRunningError: the sandbox was killed or reached its lifetime;
+ *   - SandboxUnreachableError: envd or the edge dropped the stream, or the follow-up health probe failed;
+ *   - a plain TimeoutError for Code.Canceled: the start handshake ran past `requestTimeoutMs`.
+ * Only Code.DeadlineExceeded (the command's `timeoutMs`) is a real command timeout. Its TimeoutError carries no
+ * code, so it is told apart by type, by message, and by the deadline having actually passed.
+ */
+export function isCommandDeadline(e: unknown, elapsedMs: number, timeoutMs: number): boolean {
+  if (!(e instanceof TimeoutError)) return false;
+  if (e instanceof SandboxNotRunningError || e instanceof SandboxUnreachableError) return false;
+  if (e.message.includes("requestTimeoutMs")) return false;
+  return elapsedMs >= timeoutMs - DEADLINE_SLACK_MS;
+}
+
+/** Exported for unit tests; the pipeline only sees the `Sandbox` interface. */
+export class E2BBox implements Sandbox {
   readonly id: string;
   protected readonly sbx: E2BSandbox;
 
@@ -72,6 +100,7 @@ class E2BBox implements Sandbox {
 
   async exec(cmd: readonly string[], opts: ExecOptions = {}): Promise<ExecResult> {
     if (opts.stdin !== undefined) throw new Error("E2B exec does not take stdin; use writeFile or uploadDir");
+    const timeoutMs = opts.timeoutMs ?? 60_000;
     const started = Date.now();
     let stdout = "";
     let stderr = "";
@@ -93,7 +122,7 @@ class E2BBox implements Sandbox {
       const r = await this.sbx.commands.run(shellQuote(cmd), {
         user: "root",
         shell: SHELL,
-        timeoutMs: opts.timeoutMs ?? 60_000,
+        timeoutMs,
         retainOutput: false,
         onStdout: (d) => {
           stdout = append(stdout, d);
@@ -105,9 +134,24 @@ class E2BBox implements Sandbox {
       return result(r.exitCode, false);
     } catch (e) {
       if (e instanceof CommandExitError) return result(e.exitCode, false);
-      if (e instanceof TimeoutError) return result(124, true);
-      throw e;
+      if (isCommandDeadline(e, Date.now() - started, timeoutMs)) return result(124, true);
+      // Anything else is the judge's problem, never the contestant's: a sandbox that died, one we lost contact
+      // with, or a request that never got going. Thrown, it ends the run as JUDGE_ERROR, not as a verdict.
+      const why = e instanceof Error ? e.message : String(e);
+      throw new Error(`E2B exec in ${this.id} failed (${cmd[0] ?? "?"}): ${why}`, { cause: e });
     }
+  }
+
+  /** exec that throws (a judge fault) unless the command exits 0 in time. */
+  protected async must(cmd: readonly string[], what: string, timeoutMs = 60_000): Promise<ExecResult> {
+    const r = await this.exec(cmd, { timeoutMs });
+    if (r.exitCode !== 0 || r.timedOut) {
+      const detail = r.timedOut ? `timed out after ${timeoutMs} ms` : `exit ${r.exitCode}`;
+      throw new Error(
+        `${what} failed in ${this.id} (${detail}): ${(r.stderr || r.stdout).trim().slice(-300)}`,
+      );
+    }
+    return r;
   }
 
   async uploadDir(
