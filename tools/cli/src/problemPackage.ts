@@ -79,8 +79,8 @@ function gitVisibleFiles(dir: string): Set<string> | null {
 
 /**
  * Package files with uncommitted changes (modified, added or untracked and not ignored), as git prints
- * them. They count toward the version and are judged, but the version then names no commit. null when
- * `dir` is not in a git work tree.
+ * them (relative to the repository root, not to `dir`). They count toward the version and are judged, but
+ * the version then names no commit. null when `dir` is not in a git work tree.
  */
 export function uncommittedFiles(dir: string): string[] | null {
   const r = spawnSync("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."], {
