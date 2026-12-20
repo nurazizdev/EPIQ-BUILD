@@ -5,10 +5,13 @@
  *   epiq problem lint <package-dir>
  *   epiq problem validate <package-dir> [--only correct/ts,flawed/idor] [--repeat N] [--jobs N]
  *   epiq dev cleanup
+ *   epiq e2b templates          (build the E2B target and tester templates once)
  *
- * Uses the docker-insecure-dev runner: NOT a security boundary, never run untrusted code with it.
+ * --runner docker-insecure-dev | e2b selects the sandbox backend (default: EPIQ_RUNNER, else dev).
+ *
+ * The default docker-insecure-dev runner is NOT a security boundary: never run untrusted code with it.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -22,7 +25,8 @@ import {
   readSubmissionFile,
   type JudgeOutcome,
 } from "@epiq/judge-core";
-import { DockerDevRunner } from "@epiq/runner";
+import type { Runner } from "@epiq/contracts";
+import { DockerDevRunner, E2BRunner, buildE2BTemplates } from "@epiq/runner";
 import { c, formatReport, verdictColor } from "./format.ts";
 import {
   lintPackage,
@@ -50,14 +54,21 @@ const { positionals, values } = parseArgs({
     repeat: { type: "string", default: "1" },
     jobs: { type: "string", default: "1" },
     json: { type: "boolean", default: false },
+    runner: { type: "string", default: process.env["EPIQ_RUNNER"] ?? "docker-insecure-dev" },
   },
 });
 
-function makeRunner(): DockerDevRunner {
-  return new DockerDevRunner({
-    testerDockerfile: join(ROOT, "tester-image", "Dockerfile"),
-    log: (l) => console.error(c.dim(`[runner] ${l}`)),
-  });
+// Secrets such as E2B_API_KEY live in the repository's gitignored .env; they are read, never printed.
+if (existsSync(join(ROOT, ".env"))) process.loadEnvFile(join(ROOT, ".env"));
+
+type CliRunner = Runner & { ensureInfra(): Promise<void>; cleanup(): Promise<number> };
+
+function makeRunner(): CliRunner {
+  const log = (l: string) => console.error(c.dim(`[runner] ${l}`));
+  if (values.runner === "e2b") return new E2BRunner({ log });
+  if (values.runner !== "docker-insecure-dev")
+    throw new Error(`unknown runner ${values.runner} (docker-insecure-dev | e2b)`);
+  return new DockerDevRunner({ testerDockerfile: join(ROOT, "tester-image", "Dockerfile"), log });
 }
 
 function saveRun(outcome: JudgeOutcome, label: string): string {
@@ -68,7 +79,7 @@ function saveRun(outcome: JudgeOutcome, label: string): string {
 }
 
 async function runJudge(
-  runner: DockerDevRunner,
+  runner: CliRunner,
   pkg: ProblemPackage,
   submissionDir: string,
   mode: SubmissionMode,
@@ -224,6 +235,12 @@ async function validateSnapshot(dir: string): Promise<number> {
   return failed.length === 0 ? 0 : 1;
 }
 
+async function cmdE2BTemplates(): Promise<number> {
+  await buildE2BTemplates({ log: (l) => console.error(c.dim(l)) });
+  console.log("E2B templates built");
+  return 0;
+}
+
 async function cmdCleanup(): Promise<number> {
   const n = await makeRunner().cleanup();
   console.log(`removed ${n} leftover sandbox containers`);
@@ -240,11 +257,13 @@ const handler =
         ? cmdValidate
         : cmd === "dev" && sub === "cleanup"
           ? cmdCleanup
-          : null;
+          : cmd === "e2b" && sub === "templates"
+            ? cmdE2BTemplates
+            : null;
 
 if (!handler) {
   console.error(
-    "usage:\n  epiq judge <submission-dir> --problem <package-dir> [--mode FULL|PRETEST] [--keep] [--json]\n  epiq problem lint <package-dir>\n  epiq problem validate <package-dir> [--only a,b] [--repeat N] [--jobs N] [--verbose]\n  epiq dev cleanup",
+    "usage:\n  epiq judge <submission-dir> --problem <package-dir> [--mode FULL|PRETEST] [--keep] [--json]\n  epiq problem lint <package-dir>\n  epiq problem validate <package-dir> [--only a,b] [--repeat N] [--jobs N] [--verbose]\n  epiq dev cleanup\n  epiq e2b templates\n\n  --runner docker-insecure-dev|e2b (default: EPIQ_RUNNER or docker-insecure-dev); E2B_API_KEY is read from .env",
   );
   process.exit(2);
 }

@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@epiq/contracts": "workspace:*",
+    "e2b": "2.68.0",
     "tar": "^7.4.0"
   }
 }

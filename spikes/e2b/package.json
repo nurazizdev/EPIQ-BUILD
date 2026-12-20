@@ -1,0 +1,12 @@
+{
+  "name": "epiq-spike-e2b",
+  "private": true,
+  "type": "module",
+  "description": "Throwaway E2B spike (ADR-0005). Not part of the workspace.",
+  "scripts": {
+    "spike": "node --env-file=../../.env spike.ts"
+  },
+  "dependencies": {
+    "e2b": "^2.68.0"
+  }
+}
