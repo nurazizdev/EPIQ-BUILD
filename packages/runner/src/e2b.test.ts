@@ -1,3 +1,4 @@
+import type { TargetSandbox } from "@epiq/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CommandExitError,
@@ -7,7 +8,25 @@ import {
   TimeoutError,
 } from "e2b";
 import { BASE_IMAGE_ALLOWLIST, checkDockerfileBaseImages } from "../../judge-core/src/composeProfile.ts";
-import { BASE_IMAGE_BUILD_NEEDS, BUILD_ALLOWLIST, BUILD_HOSTS, E2BBox, isCommandDeadline } from "./e2b.ts";
+import {
+  BASE_IMAGE_BUILD_NEEDS,
+  BUILD_ALLOWLIST,
+  BUILD_HOSTS,
+  DOCKERD_VERIFY,
+  E2BBox,
+  E2BRunner,
+  E2BTarget,
+  PROBE_DONE,
+  TARGET_APT_PACKAGES,
+  TARGET_EGRESS_PROBES,
+  TARGET_FIREWALL,
+  TARGET_SETUP_COMMANDS,
+  TESTER_EGRESS_PROBES,
+  dockerdStartScript,
+  isCommandDeadline,
+  registryMirrorHost,
+  runEgressProbes,
+} from "./e2b.ts";
 
 type RunOpts = {
   timeoutMs?: number;
@@ -23,6 +42,8 @@ function fakeSandbox(script: Script = () => ({})) {
   const calls: { cmd: string; opts: RunOpts }[] = [];
   const writes: { path: string; opts: unknown }[] = [];
   const network: unknown[] = [];
+  /** Commands and network updates in the order they happened. */
+  const events: string[] = [];
   const sbx = {
     sandboxId: "sbx-test",
     trafficAccessToken: "tok-123",
@@ -30,6 +51,7 @@ function fakeSandbox(script: Script = () => ({})) {
     commands: {
       run: vi.fn(async (cmd: string, opts: RunOpts) => {
         calls.push({ cmd, opts });
+        events.push(`run ${cmd}`);
         const o = script(cmd, opts);
         if (o.advanceMs) vi.setSystemTime(Date.now() + o.advanceMs);
         if (o.stdout) opts.onStdout?.(o.stdout);
@@ -50,10 +72,11 @@ function fakeSandbox(script: Script = () => ({})) {
     },
     updateNetwork: vi.fn(async (n: unknown) => {
       network.push(n);
+      events.push("updateNetwork");
     }),
     kill: vi.fn(async () => true),
   };
-  return { sbx, calls, writes, network, asSdk: sbx as unknown as E2BSandbox };
+  return { sbx, calls, writes, network, events, asSdk: sbx as unknown as E2BSandbox };
 }
 
 afterEach(() => {
@@ -178,5 +201,222 @@ describe("build allowlist (F01, F07)", () => {
         /amazonaws\.com$|cloudflarestorage\.com$|githubusercontent\.com$|googleapis\.com$/,
       );
     }
+  });
+});
+
+/** Every command succeeds; probes report `probe(cmd)` (default: wget's "network failure", i.e. blocked). */
+const withProbes =
+  (probe: (cmd: string) => Outcome = () => ({ stdout: `${PROBE_DONE} 4\n` })): Script =>
+  (cmd) =>
+    cmd.includes(PROBE_DONE) ? probe(cmd) : {};
+const probeCalls = (calls: { cmd: string }[]) => calls.filter((c) => c.cmd.includes(PROBE_DONE));
+
+describe("egress probes fail closed (F05)", () => {
+  it("runs each probe on its own and passes when every one completed and was blocked", async () => {
+    const f = fakeSandbox(withProbes());
+    await runEgressProbes(new E2BBox(f.asSdk), TARGET_EGRESS_PROBES, "target");
+    const probes = probeCalls(f.calls);
+    expect(probes).toHaveLength(2);
+    expect(probes[0]?.cmd).toContain("--tries=1");
+    expect(probes[0]?.cmd).toContain("http://1.1.1.1/");
+    expect(probes[1]?.cmd).toContain("http://example.com/");
+  });
+
+  it("throws when a probe times out instead of finishing", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const f = fakeSandbox(
+      withProbes(() => ({ advanceMs: 30_000, throws: new TimeoutError("deadline_exceeded") })),
+    );
+    await expect(runEgressProbes(new E2BBox(f.asSdk), TARGET_EGRESS_PROBES, "target")).rejects.toThrow(
+      /inconclusive \(timed out/,
+    );
+  });
+
+  it("throws when the completion marker is missing", async () => {
+    const f = fakeSandbox(withProbes(() => ({ stdout: "" })));
+    await expect(runEgressProbes(new E2BBox(f.asSdk), TARGET_EGRESS_PROBES, "target")).rejects.toThrow(
+      /inconclusive \(it did not finish\)/,
+    );
+  });
+
+  it("throws on an exit status it cannot classify (wget missing)", async () => {
+    const f = fakeSandbox(withProbes(() => ({ stdout: `${PROBE_DONE} 127\n` })));
+    await expect(runEgressProbes(new E2BBox(f.asSdk), TARGET_EGRESS_PROBES, "target")).rejects.toThrow(
+      /inconclusive \(exit 127\)/,
+    );
+  });
+
+  it("reaches the DNS-name probe and throws when only that one gets through", async () => {
+    const f = fakeSandbox(
+      withProbes((cmd) => ({ stdout: `${PROBE_DONE} ${cmd.includes("example.com") ? 0 : 4}\n` })),
+    );
+    await expect(runEgressProbes(new E2BBox(f.asSdk), TARGET_EGRESS_PROBES, "target")).rejects.toThrow(
+      /http:\/\/example\.com\/ got an answer \(exit 0\): egress is open/,
+    );
+  });
+
+  it("treats a server error response as an answer", async () => {
+    const f = fakeSandbox(withProbes(() => ({ stdout: `${PROBE_DONE} 8\n` })));
+    await expect(runEgressProbes(new E2BBox(f.asSdk), TARGET_EGRESS_PROBES, "target")).rejects.toThrow(
+      /egress is open/,
+    );
+  });
+});
+
+describe("target daemon, firewall and lock (F02, F10, F11)", () => {
+  it("lockNetwork: deny-all, then a dockerd restart with firewall, then the probes", async () => {
+    const f = fakeSandbox(withProbes());
+    await new E2BTarget(f.asSdk).lockNetwork();
+    const n = f.network[0] as { denyOut: (c: { allTraffic: string }) => string[]; dnsServers: string[] };
+    expect(n.dnsServers).toEqual([]);
+    expect(n.denyOut({ allTraffic: "0.0.0.0/0" })).toEqual(["0.0.0.0/0"]);
+    const step = (needle: string) => f.events.findIndex((e) => e.includes(needle));
+    const order = [
+      step("updateNetwork"),
+      step("setsid nohup dockerd"),
+      step("docker info"),
+      step("is not the runner"),
+      step("DOCKER-USER"),
+      step("http://1.1.1.1/"),
+      step("http://example.com/"),
+    ];
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("lockNetwork throws when the restarted daemon is not the runner's", async () => {
+    const f = fakeSandbox((cmd) =>
+      cmd.includes("is not the runner") ? { exitCode: 1, stderr: "not ours" } : {},
+    );
+    await expect(new E2BTarget(f.asSdk).lockNetwork()).rejects.toThrow(/checking the inner Docker daemon/);
+    expect(probeCalls(f.calls)).toHaveLength(0);
+  });
+
+  it("createTarget installs the firewall before it returns, and kills the sandbox if that fails", async () => {
+    const ok = fakeSandbox();
+    const create = vi.spyOn(E2BSandbox, "create").mockResolvedValue(ok.asSdk as never);
+    const target = await new E2BRunner({ apiKey: "k" }).createTarget({ runId: "r1", vcpu: 2, memoryGib: 4 });
+    expect(target.appUrl).toBe("https://8080-sbx-test.e2b.app");
+    const opts = create.mock.calls[0]?.[1] as {
+      network: { allowOut: string[]; allowPublicTraffic: boolean };
+    };
+    expect(opts.network.allowOut).toEqual([...BUILD_ALLOWLIST]);
+    expect(opts.network.allowPublicTraffic).toBe(false);
+    const fw = ok.events.findIndex((e) => e.includes("DOCKER-USER"));
+    expect(fw).toBeGreaterThan(ok.events.findIndex((e) => e.includes("docker info")));
+    expect(fw).toBeLessThan(ok.events.findIndex((e) => e.includes("mkdir")));
+
+    const bad = fakeSandbox((cmd) =>
+      cmd.includes("iptables") ? { exitCode: 2, stderr: "no DOCKER-USER" } : {},
+    );
+    create.mockResolvedValue(bad.asSdk as never);
+    await expect(
+      new E2BRunner({ apiKey: "k" }).createTarget({ runId: "r2", vcpu: 2, memoryGib: 4 }),
+    ).rejects.toThrow(/host firewall/);
+    expect(bad.sbx.kill).toHaveBeenCalled();
+    expect(bad.events.some((e) => e.includes("mkdir"))).toBe(false);
+  });
+
+  it("a registry mirror reaches dockerd and the build allowlist", async () => {
+    const f = fakeSandbox();
+    const create = vi.spyOn(E2BSandbox, "create").mockResolvedValue(f.asSdk as never);
+    await new E2BRunner({ apiKey: "k", registryMirror: "https://mirror.example.com" }).createTarget({
+      runId: "r",
+      vcpu: 2,
+      memoryGib: 4,
+    });
+    const opts = create.mock.calls[0]?.[1] as { network: { allowOut: string[] } };
+    expect(opts.network.allowOut).toContain("mirror.example.com");
+    expect(f.calls.some((c) => c.cmd.includes("--registry-mirror=https://mirror.example.com"))).toBe(true);
+    expect(() => registryMirrorHost("http://mirror.example.com")).toThrow(/https/);
+    expect(() => registryMirrorHost("https://mirror.example.com:5000")).toThrow(/443/);
+  });
+
+  it("the start script owns the daemon; the firewall blocks bridges and link-local", () => {
+    const start = dockerdStartScript(["--debug"]);
+    expect(start).toContain("systemctl stop docker.socket docker.service containerd.service");
+    expect(start).toMatch(/pkill -x "\$p"/);
+    expect(start).toContain(
+      "setsid nohup dockerd --pidfile=/run/epiq-dockerd.pid --debug >> /var/log/dockerd.log",
+    );
+    expect(DOCKERD_VERIFY).toContain("/run/epiq-dockerd.pid");
+    for (const rule of [
+      "iptables INPUT -i docker0 -m conntrack --ctstate NEW -j DROP",
+      "iptables INPUT -i br-+ -m conntrack --ctstate NEW -j DROP",
+      "iptables DOCKER-USER -d 169.254.0.0/16 -j DROP",
+      "ip6tables INPUT -i br-+ -m conntrack --ctstate NEW -j DROP",
+    ]) {
+      expect(TARGET_FIREWALL).toContain(`rule ${rule}`);
+    }
+    expect(TARGET_APT_PACKAGES).toEqual(expect.arrayContaining(["docker-buildx", "procps", "iptables"]));
+    expect(TARGET_SETUP_COMMANDS.join("\n")).toContain("systemctl disable docker.service docker.socket");
+  });
+});
+
+describe("tester egress is exactly the target host (F03)", () => {
+  const target = {
+    appUrl: "https://8080-sbx-target.e2b.app",
+    appHeaders: { "e2b-traffic-access-token": "tok-target" },
+  } as unknown as TargetSandbox;
+  /** Probes blocked the way a closed network fails (node: 3, curl: timeout); the edge answers 502. */
+  const testerScript =
+    (over: (cmd: string) => Outcome | undefined = () => undefined): Script =>
+    (cmd) => {
+      const o = over(cmd);
+      if (o) return o;
+      if (cmd.includes(PROBE_DONE)) return { stdout: `${PROBE_DONE} ${cmd.includes("node -e") ? 3 : 28}\n` };
+      if (cmd.includes("%{http_code}")) return { stdout: "502" };
+      return {};
+    };
+  const runner = () => new E2BRunner({ apiKey: "k", resolveHost: async () => "203.0.113.7" });
+
+  it("opens no DNS server, pins the host, and probes before it returns", async () => {
+    const f = fakeSandbox(testerScript());
+    const create = vi.spyOn(E2BSandbox, "create").mockResolvedValue(f.asSdk as never);
+    await runner().createTester({ runId: "r", target });
+    const net = (create.mock.calls[0]?.[1] as { network: Record<string, unknown> }).network;
+    expect(net["allowOut"]).toEqual(["8080-sbx-target.e2b.app"]);
+    expect(net["dnsServers"]).toEqual([]);
+    expect(f.calls[0]?.cmd).toContain("/etc/hosts");
+    expect(f.calls[0]?.cmd).toContain("203.0.113.7 8080-sbx-target.e2b.app");
+    const probes = probeCalls(f.calls);
+    expect(probes).toHaveLength(TESTER_EGRESS_PROBES.length);
+    const keys = [
+      'r.setServers(["8.8.8.8"])',
+      "https://8.8.8.8/resolve",
+      "https://1.1.1.1/",
+      "https://example.com/",
+    ];
+    expect(probes.map((c) => c.cmd)).toEqual(keys.map((k) => expect.stringContaining(k)));
+    const reach = f.calls.at(-1)?.cmd ?? "";
+    expect(reach).toContain("https://8080-sbx-target.e2b.app/");
+    expect(reach).toContain("e2b-traffic-access-token: tok-target");
+  });
+
+  it("fails and kills the tester when public DNS answers", async () => {
+    const f = fakeSandbox(
+      testerScript((cmd) => (cmd.includes("node -e") ? { stdout: `${PROBE_DONE} 0\n` } : undefined)),
+    );
+    vi.spyOn(E2BSandbox, "create").mockResolvedValue(f.asSdk as never);
+    await expect(runner().createTester({ runId: "r", target })).rejects.toThrow(
+      /DNS query to 8\.8\.8\.8 got an answer/,
+    );
+    expect(f.sbx.kill).toHaveBeenCalled();
+  });
+
+  it("fails and kills the tester when the pinned address does not reach the target host", async () => {
+    const f = fakeSandbox(
+      testerScript((cmd) => (cmd.includes("%{http_code}") ? { exitCode: 7, stdout: "000" } : undefined)),
+    );
+    vi.spyOn(E2BSandbox, "create").mockResolvedValue(f.asSdk as never);
+    await expect(runner().createTester({ runId: "r", target })).rejects.toThrow(/tester cannot reach/);
+    expect(f.sbx.kill).toHaveBeenCalled();
+  });
+
+  it("refuses a host that does not resolve to IPv4, before creating anything", async () => {
+    const create = vi.spyOn(E2BSandbox, "create");
+    const r = new E2BRunner({ apiKey: "k", resolveHost: async () => "2001:db8::1" });
+    await expect(r.createTester({ runId: "r", target })).rejects.toThrow(/not an IPv4 address/);
+    expect(create).not.toHaveBeenCalled();
   });
 });

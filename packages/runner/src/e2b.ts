@@ -10,6 +10,8 @@
  *   - tester:         egress only to the target's exact port host, never a wildcard.
  */
 import { randomBytes } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIPv4 } from "node:net";
 import type {
   CreateTargetOptions,
   ExecOptions,
@@ -145,10 +147,157 @@ export const BUILD_ALLOWLIST: readonly string[] = [...new Set(Object.values(BUIL
 const APP_PORT = 8080;
 const MAX_OUTPUT = 8 * 1024 * 1024;
 const SHELL = ["/bin/sh", "-c"] as const;
-export const DOCKERD_START = "setsid nohup dockerd > /var/log/dockerd.log 2>&1 < /dev/null &";
-const EGRESS_PROBE =
-  "wget -q -T 5 -O /dev/null http://1.1.1.1/ && echo OPEN; wget -q -T 5 -O /dev/null http://example.com/ && echo OPEN; true";
 const denyAll = ({ allTraffic }: { allTraffic: string }) => [allTraffic];
+
+// ---------------------------------------------------------------------------------------------------------
+// The target's Docker daemon
+// ---------------------------------------------------------------------------------------------------------
+
+const DOCKERD_PIDFILE = "/run/epiq-dockerd.pid";
+export const DOCKERD_LOG = "/var/log/dockerd.log";
+
+/**
+ * Start the runner's own dockerd, after stopping any other. Ubuntu's docker.io package runs dockerd (and a separate
+ * system containerd) under systemd. The template disables those units, but a snapshot can still carry a running
+ * daemon, and one started by systemd would ignore our flags and log to journald. So stop them here: then the
+ * daemon below is the only one, and with no system containerd it starts (and on shutdown stops) its own.
+ * Fully detached, so it outlives this command and its request timeout. Also used to restart the daemon.
+ */
+export function dockerdStartScript(flags: readonly string[] = []): string {
+  return [
+    "systemctl stop docker.socket docker.service containerd.service >/dev/null 2>&1 || true",
+    "for p in dockerd containerd; do",
+    '  pkill -x "$p" || true',
+    "  i=0",
+    '  while pgrep -x "$p" >/dev/null; do',
+    "    i=$((i + 1))",
+    '    if [ "$i" -gt 60 ]; then echo "$p did not stop" >&2; exit 1; fi',
+    "    sleep 0.5",
+    "  done",
+    "done",
+    `rm -f ${DOCKERD_PIDFILE}`,
+    `setsid nohup ${shellQuote(["dockerd", `--pidfile=${DOCKERD_PIDFILE}`, ...flags])} >> ${DOCKERD_LOG} 2>&1 < /dev/null &`,
+  ].join("\n");
+}
+
+/** The dockerd serving the socket is the one dockerdStartScript started, and the only one. */
+export const DOCKERD_VERIFY = [
+  `serving="$(pgrep -x dockerd | tr '\\n' ' ' | sed 's/ $//')"`,
+  `ours="$(cat ${DOCKERD_PIDFILE} 2>/dev/null)"`,
+  `if [ -z "$ours" ] || [ "$serving" != "$ours" ]; then`,
+  `  echo "the Docker daemon is not the runner's (running: '$serving', ours: '$ours')" >&2`,
+  "  exit 1",
+  "fi",
+].join("\n");
+
+/**
+ * Host firewall inside the target VM (THREAT_MODEL §4 A). The VM is also the Docker host, and envd listens on
+ * 0.0.0.0:49983, so without this every container (BuildKit RUN steps included) reaches envd, and any other VM
+ * service, through its bridge gateway. Docker never filters INPUT. So:
+ *   - INPUT: drop new connections arriving from any Docker bridge (docker0, br-<id>). That covers every
+ *     address of the VM at once. Matching only NEW keeps replies to host-initiated connections (docker-proxy,
+ *     envd's port forward to the app) working; packets for published ports are DNAT'd and never hit INPUT.
+ *   - DOCKER-USER: drop container traffic to link-local addresses (Firecracker's MMDS at 169.254.169.254).
+ *   - IPv6: the same INPUT rules, or IPv6 switched off if ip6tables cannot work.
+ * Idempotent, and every rule is checked after insertion. DOCKER-USER exists once dockerd has started, so this runs
+ * after every daemon start.
+ */
+export const TARGET_FIREWALL = [
+  "set -e",
+  'rule() { t="$1"; shift; "$t" -C "$@" 2>/dev/null || "$t" -I "$@"; "$t" -C "$@"; }',
+  "rule iptables INPUT -i docker0 -m conntrack --ctstate NEW -j DROP",
+  "rule iptables INPUT -i br-+ -m conntrack --ctstate NEW -j DROP",
+  "rule iptables DOCKER-USER -d 169.254.0.0/16 -j DROP",
+  "if [ -e /proc/net/if_inet6 ]; then",
+  "  if ip6tables -n -L INPUT >/dev/null 2>&1; then",
+  "    rule ip6tables INPUT -i docker0 -m conntrack --ctstate NEW -j DROP",
+  "    rule ip6tables INPUT -i br-+ -m conntrack --ctstate NEW -j DROP",
+  "  else",
+  "    sysctl -q -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1",
+  '    test "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" = 1',
+  "  fi",
+  "fi",
+].join("\n");
+
+// ---------------------------------------------------------------------------------------------------------
+// Egress probes
+// ---------------------------------------------------------------------------------------------------------
+
+/**
+ * One egress probe. E2B warns that a denied TCP connection can still look connected from inside the sandbox, so a
+ * probe only counts as open on an application-level answer, and anything it cannot classify fails the run.
+ */
+export interface EgressProbe {
+  name: string;
+  /** Shell command; its exit status says what happened. */
+  script: string;
+  /** Exit statuses that mean something answered: egress is open. */
+  open: readonly number[];
+  /** Exit statuses that mean the connection failed: blocked. Any other status is inconclusive. */
+  blocked: readonly number[];
+}
+
+export const PROBE_DONE = "EPIQ_PROBE_DONE";
+const PROBE_TIMEOUT_MS = 30_000;
+// GNU wget: 4 network failure (DNS, refused, timeout), 5 TLS, 7 protocol error. 8 means a server sent an
+// error response, so something answered. SPIKE: if E2B's filter itself answers denied HTTP, 8 shows up here.
+const WGET = { open: [0, 8], blocked: [4, 5, 7] } as const;
+// curl: 6 resolve, 7 connect, 28 timeout, 35 TLS handshake, 52 empty reply, 56 receive failure.
+const CURL = { open: [0], blocked: [6, 7, 28, 35, 52, 56] } as const;
+
+/** After the lock: an IP literal and a DNS name must both be unreachable (wget: the target template has no curl). */
+export const TARGET_EGRESS_PROBES: readonly EgressProbe[] = [
+  { name: "http://1.1.1.1/", script: "wget --tries=1 -q -T 5 -O /dev/null http://1.1.1.1/", ...WGET },
+  { name: "http://example.com/", script: "wget --tries=1 -q -T 5 -O /dev/null http://example.com/", ...WGET },
+];
+
+/**
+ * The tester may reach the target's port host and nothing else (THREAT_MODEL T3): not public DNS (UDP to 8.8.8.8,
+ * or DoH on 8.8.8.8:443), not an IP literal, not another name.
+ */
+export const TESTER_EGRESS_PROBES: readonly EgressProbe[] = [
+  {
+    name: "DNS query to 8.8.8.8",
+    script: `node -e 'const r=new (require("node:dns").promises.Resolver)({timeout:3000,tries:1});r.setServers(["8.8.8.8"]);r.resolve4("example.com").then(()=>process.exit(0),()=>process.exit(3))'`,
+    open: [0],
+    blocked: [3],
+  },
+  {
+    name: "https://8.8.8.8/ (DNS over HTTPS)",
+    script: "curl -sk --max-time 5 -o /dev/null 'https://8.8.8.8/resolve?name=example.com'",
+    ...CURL,
+  },
+  { name: "https://1.1.1.1/", script: "curl -sk --max-time 5 -o /dev/null https://1.1.1.1/", ...CURL },
+  { name: "https://example.com/", script: "curl -s --max-time 5 -o /dev/null https://example.com/", ...CURL },
+];
+
+/** Run each probe as its own exec. Throws unless every probe completed and found its destination closed. */
+export async function runEgressProbes(
+  box: Sandbox,
+  probes: readonly EgressProbe[],
+  where: string,
+): Promise<void> {
+  for (const p of probes) {
+    const r = await box.exec(["sh", "-c", `(${p.script}) >/dev/null 2>&1\necho "${PROBE_DONE} $?"`], {
+      timeoutMs: PROBE_TIMEOUT_MS,
+    });
+    const last = r.stdout.trim().split("\n").at(-1) ?? "";
+    const m = new RegExp(`^${PROBE_DONE} (\\d+)$`).exec(last);
+    const rc = m?.[1] === undefined ? undefined : Number(m[1]);
+    if (r.timedOut || rc === undefined) {
+      const why = r.timedOut ? `timed out after ${PROBE_TIMEOUT_MS} ms` : "it did not finish";
+      throw new Error(`${where} egress probe ${p.name} is inconclusive (${why}): aborting the run`);
+    }
+    if (p.open.includes(rc)) {
+      throw new Error(
+        `${where} egress probe ${p.name} got an answer (exit ${rc}): egress is open, aborting the run`,
+      );
+    }
+    if (!p.blocked.includes(rc)) {
+      throw new Error(`${where} egress probe ${p.name} is inconclusive (exit ${rc}): aborting the run`);
+    }
+  }
+}
 
 export interface E2BRunnerOptions {
   /** Defaults to the E2B_API_KEY environment variable (never logged). */
@@ -158,7 +307,24 @@ export interface E2BRunnerOptions {
   /** Hard lifetime cap per sandbox; the pipeline destroys sandboxes long before this. */
   sandboxTimeoutMs?: number;
   buildAllowlist?: readonly string[];
+  /**
+   * Docker Hub pull-through cache (JUDGE_SPEC §5 "our base-image cache"), e.g. https://mirror.example.com. Passed
+   * to dockerd as --registry-mirror and added to the build allowlist. Without one, every run pulls anonymously
+   * from Docker Hub, which limits anonymous pulls per egress IP (100 per 6 h).
+   */
+  registryMirror?: string;
+  /** Resolves the target port host to the IPv4 address pinned in the tester. Defaults to the judge host's DNS. */
+  resolveHost?: (host: string) => Promise<string>;
   log?: (line: string) => void;
+}
+
+/** The allowlist entry for a registry mirror URL. E2B filters domains on 443 only (and Host on 80), so https. */
+export function registryMirrorHost(url: string): string {
+  const u = new URL(url);
+  if (u.protocol !== "https:" || u.port !== "" || u.username !== "" || u.password !== "") {
+    throw new Error(`registryMirror must be a plain https URL on port 443, not ${url}`);
+  }
+  return u.hostname;
 }
 
 /** POSIX shell quoting for one argv. */
@@ -299,26 +465,57 @@ export class E2BBox implements Sandbox {
   }
 }
 
-class E2BTarget extends E2BBox implements TargetSandbox {
+/** Exported for unit tests. */
+export class E2BTarget extends E2BBox implements TargetSandbox {
   readonly appUrl: string;
   readonly appHeaders: Readonly<Record<string, string>>;
+  private readonly dockerdFlags: readonly string[];
 
-  constructor(sbx: E2BSandbox) {
+  constructor(sbx: E2BSandbox, dockerdFlags: readonly string[] = []) {
     super(sbx);
     const token = sbx.trafficAccessToken;
     if (!token) throw new Error("E2B target has no traffic access token (allowPublicTraffic must be false)");
     this.appUrl = `https://${sbx.getHost(APP_PORT)}`;
     this.appHeaders = { "e2b-traffic-access-token": token };
+    this.dockerdFlags = dockerdFlags;
+  }
+
+  /**
+   * (Re)start the runner's dockerd, wait until it serves, check it is ours, and install the host firewall.
+   * Throws (a judge fault) on any failure, before any contestant code runs.
+   */
+  async startDockerd(): Promise<void> {
+    // SPIKE: unlike the dev runner (where the dind container's cgroup bounds everything), nothing here caps the
+    // PIDs of docker builds and containers below the VM's own limit, so a build-time fork bomb could starve envd.
+    // judge-selftest flawed/fork-bomb-build shows whether it does; if so, add --cgroup-parent (a pids-capped
+    // cgroup) to dockerdFlags, which now reach the daemon that actually serves.
+    await this.must(
+      ["sh", "-c", dockerdStartScript(this.dockerdFlags)],
+      "starting the inner Docker daemon",
+      90_000,
+    );
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      const r = await this.exec(["docker", "info", "--format", "{{.ServerVersion}}"], { timeoutMs: 10_000 });
+      if (r.exitCode === 0) break;
+      if (Date.now() > deadline)
+        throw new Error(`inner Docker daemon did not start: ${r.stderr.trim().slice(-300)}`);
+      await new Promise((res) => setTimeout(res, 500));
+    }
+    await this.must(["sh", "-c", DOCKERD_VERIFY], "checking the inner Docker daemon");
+    await this.must(["sh", "-c", TARGET_FIREWALL], "installing the target's host firewall");
   }
 
   async lockNetwork(): Promise<void> {
-    // updateNetwork replaces the whole egress configuration. SPIKE: whether connections opened before the
-    // update survive it; if they do, restart dockerd here so no build-time socket outlives the lock.
+    // updateNetwork replaces the whole egress configuration, so dnsServers: [] must be repeated here.
     await this.sbx.updateNetwork({ denyOut: denyAll, dnsServers: [] });
-    const probe = await this.exec(["sh", "-c", EGRESS_PROBE], { timeoutMs: 30_000 });
-    if (probe.stdout.includes("OPEN")) {
-      throw new Error("egress probe reached the internet after the network lock: aborting the run");
-    }
+    // ADR-0005 ("still to verify", item 3): the docs do not say whether connections opened before the update
+    // survive it. Until the spike answers, restart dockerd, and with it the containerd it manages (BuildKit runs
+    // inside dockerd; image pulls go through both), so no build-phase socket outlives the lock. No container runs
+    // yet (boot comes after the lock) and built images stay on disk. The restart also re-checks the firewall.
+    // SPIKE: drop the restart if spikes/e2b shows pre-lock connections are cut.
+    await this.startDockerd();
+    await runEgressProbes(this, TARGET_EGRESS_PROBES, "target");
   }
 }
 
@@ -329,6 +526,8 @@ export class E2BRunner implements Runner {
   private readonly testerTemplate: string;
   private readonly sandboxTimeoutMs: number;
   private readonly buildAllowlist: string[];
+  private readonly dockerdFlags: readonly string[];
+  private readonly resolveHost: (host: string) => Promise<string>;
   private readonly log: (line: string) => void;
 
   constructor(opts: E2BRunnerOptions = {}) {
@@ -339,6 +538,13 @@ export class E2BRunner implements Runner {
     this.testerTemplate = opts.testerTemplate ?? E2B_TESTER_TEMPLATE;
     this.sandboxTimeoutMs = opts.sandboxTimeoutMs ?? 40 * 60_000;
     this.buildAllowlist = [...(opts.buildAllowlist ?? BUILD_ALLOWLIST)];
+    this.dockerdFlags = [];
+    if (opts.registryMirror !== undefined) {
+      const mirror = registryMirrorHost(opts.registryMirror);
+      if (!this.buildAllowlist.includes(mirror)) this.buildAllowlist.push(mirror);
+      this.dockerdFlags = [`--registry-mirror=${opts.registryMirror}`];
+    }
+    this.resolveHost = opts.resolveHost ?? (async (host) => (await lookup(host, { family: 4 })).address);
     this.log = opts.log ?? (() => undefined);
   }
 
@@ -356,26 +562,11 @@ export class E2BRunner implements Runner {
       network: { allowPublicTraffic: false, allowOut: this.buildAllowlist, denyOut: denyAll },
     });
     try {
-      const target = new E2BTarget(sbx);
-      // SPIKE: unlike the dev runner (where the dind container's cgroup bounds everything), nothing here
-      // caps the PIDs of docker builds and containers below the VM's own limit, so a build-time fork bomb
-      // could starve envd and cost the judge its control channel. judge-selftest flawed/fork-bomb-build
-      // shows whether that happens; if it does, run dockerd with --cgroup-parent under a pids-capped
-      // cgroup (and check BuildKit's RUN steps land under it too).
-      // Fully detached, so it outlives this command and its request timeout; spikes/e2b starts it the same
-      // way, so the spike tests exactly this.
-      await sbx.commands.run(DOCKERD_START, { user: "root", shell: SHELL, timeoutMs: 30_000 });
-      const deadline = Date.now() + 60_000;
-      for (;;) {
-        const r = await target.exec(["docker", "info", "--format", "{{.ServerVersion}}"], {
-          timeoutMs: 10_000,
-        });
-        if (r.exitCode === 0) break;
-        if (Date.now() > deadline)
-          throw new Error(`inner Docker daemon did not start: ${r.stderr.trim().slice(-300)}`);
-        await new Promise((res) => setTimeout(res, 500));
-      }
-      await target.exec(["mkdir", "-p", "/work"]);
+      const target = new E2BTarget(sbx, this.dockerdFlags);
+      // Daemon and firewall before anything of the contestant's is uploaded or built.
+      await target.startDockerd();
+      const r = await target.exec(["mkdir", "-p", "/work"]);
+      if (r.exitCode !== 0) throw new Error(`target setup failed: ${r.stderr.trim()}`);
       this.log(`target ${sbx.sandboxId} ready`);
       return target;
     } catch (e) {
@@ -386,20 +577,53 @@ export class E2BRunner implements Runner {
 
   async createTester(o: { runId: string; target: TargetSandbox }): Promise<Sandbox> {
     // Exactly one host, never a wildcard: anyone can open a sandbox under the same parent domain.
-    const host = new URL(o.target.appUrl).host;
+    const host = new URL(o.target.appUrl).hostname;
+    if (!/^[a-z0-9.-]+$/i.test(host)) throw new Error(`unexpected target host ${host}`);
+    // A domain in allowOut also opens every port of the dnsServers, 8.8.8.8 by default: a DNS and DoH channel out
+    // of the tester. So allow none, and pin the target's address in /etc/hosts instead. E2B matches allowed domains
+    // by SNI/Host, not by IP ("Allowed domains still work without a reachable server ... add the names you need to
+    // /etc/hosts", SDK docs for dnsServers), so the address only has to route to E2B's edge; the judge resolves it.
+    // SPIKE: the docs do not say whether the edge dials the IP the client used or re-resolves the name, nor how
+    // stable that IP is over a run; and check k6 (Go resolver) and Schemathesis honour /etc/hosts.
+    const ip = await this.resolveHost(host);
+    if (!isIPv4(ip)) throw new Error(`target host ${host} resolved to ${ip}, not an IPv4 address`);
     const sbx = await E2BSandbox.create(this.testerTemplate, {
       apiKey: this.apiKey,
       timeoutMs: this.sandboxTimeoutMs,
       secure: true,
       metadata: { "epiq.run": o.runId, "epiq.role": "tester" },
-      // SPIKE: a domain in allowOut also opens public DNS; consider pinning the host in /etc/hosts and
-      // setting dnsServers: [] once the spike confirms the target host's address is stable.
-      network: { allowOut: [host], denyOut: denyAll },
+      // Every update of this config would have to repeat dnsServers: [] (leaving it out resets it to 8.8.8.8).
+      network: { allowOut: [host], denyOut: denyAll, dnsServers: [] },
     });
     const tester = new E2BBox(sbx);
     try {
-      const r = await tester.exec(["mkdir", "-p", "/work/out", "/work/state"]);
-      if (r.exitCode !== 0) throw new Error(`tester setup failed: ${r.stderr.trim()}`);
+      // /etc/hosts is required. resolv.conf is only so other lookups fail at once instead of waiting on the
+      // closed 8.8.8.8; the probes below check 8.8.8.8 is closed either way.
+      const pin = await tester.exec([
+        "sh",
+        "-c",
+        'printf "%s %s\\n" "$1" "$2" >> /etc/hosts && grep -qF "$1 $2" /etc/hosts && ' +
+          '{ printf "nameserver 127.0.0.1\\noptions timeout:1 attempts:1\\n" > /etc/resolv.conf || true; } && ' +
+          "mkdir -p /work/out /work/state",
+        "sh",
+        ip,
+        host,
+      ]);
+      if (pin.exitCode !== 0) throw new Error(`tester setup failed: ${pin.stderr.trim()}`);
+      await runEgressProbes(tester, TESTER_EGRESS_PROBES, "tester");
+      // Positive control: the pinned address reaches the target's port host through E2B's edge (any HTTP answer,
+      // since the app is not up yet). Failing here is a judge fault; failing later would read as BOOT_FAILED.
+      const headers = Object.entries(o.target.appHeaders).flatMap(([k, v]) => ["-H", `${k}: ${v}`]);
+      const url = `https://${host}/`;
+      const reach = await tester.exec(
+        ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "15", ...headers, url],
+        { timeoutMs: 30_000 },
+      );
+      if (reach.exitCode !== 0 || reach.timedOut || reach.stdout.trim() === "000") {
+        throw new Error(
+          `tester cannot reach ${host} at ${ip} (curl exit ${reach.exitCode}, ${reach.stdout.trim()})`,
+        );
+      }
       return tester;
     } catch (e) {
       await sbx.kill().catch(() => undefined);
@@ -423,6 +647,31 @@ export class E2BRunner implements Runner {
 }
 
 /**
+ * Target template packages (Ubuntu 24.04, noble-updates). docker-buildx: without it Compose skips bake and falls
+ * back to its deprecated internal builder, while the dev runner (docker:29-dind) builds with bake. procps (pgrep)
+ * and iptables: the daemon start script and the host firewall need them.
+ */
+export const TARGET_APT_PACKAGES = [
+  "docker.io",
+  "docker-buildx",
+  "docker-compose-v2",
+  "iptables",
+  "procps",
+  "wget",
+  "ca-certificates",
+] as const;
+
+/**
+ * The runner owns dockerd (dockerdStartScript), so systemd must not start Docker's or containerd's units. Template
+ * steps may run without a booted systemd, so the enablement symlinks are also removed directly.
+ */
+export const TARGET_SETUP_COMMANDS = [
+  "(systemctl disable docker.service docker.socket containerd.service >/dev/null 2>&1 || true)",
+  "rm -f /etc/systemd/system/multi-user.target.wants/docker.service /etc/systemd/system/sockets.target.wants/docker.socket /etc/systemd/system/multi-user.target.wants/containerd.service",
+  "mkdir -p /work",
+] as const;
+
+/**
  * Build the two templates once per account (or after changing them). Target: Ubuntu with Docker Engine and
  * the compose plugin. Tester: Node 24 for the checker harness. Sizes match JUDGE_SPEC's defaults.
  */
@@ -435,8 +684,8 @@ export async function buildE2BTemplates(
   const onBuildLogs = (entry: { toString(): string }) => log(entry.toString());
   const target = Template()
     .fromUbuntuImage("24.04")
-    .aptInstall(["docker.io", "docker-compose-v2", "wget", "ca-certificates"])
-    .runCmd("mkdir -p /work", { user: "root" });
+    .aptInstall([...TARGET_APT_PACKAGES])
+    .runCmd([...TARGET_SETUP_COMMANDS], { user: "root" });
   await Template.build(target, E2B_TARGET_TEMPLATE, { apiKey, cpuCount: 2, memoryMB: 4096, onBuildLogs });
   // Same tools as tester-image/Dockerfile: k6 (stage 5a) and Schemathesis (stage 3a), same versions.
   // SPIKE: the k6 release asset name follows the v0/v1 pattern; confirm it for v2.
