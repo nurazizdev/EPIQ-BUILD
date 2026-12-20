@@ -96,6 +96,12 @@ const PHASE_BUDGET_MS = 130_000;
 /** dump_db: honest apps stay far below this even after fuzzing and the load test (JUDGE_SPEC §5.4). */
 const DUMP_MAX_BYTES = 64 * 1024 * 1024;
 const DUMP_SECONDS = 90;
+/**
+ * Every compose call in the target names this judge-owned, empty env file. Without --env-file, compose
+ * reads the project directory's .env, which is the submission's: it could set COMPOSE_PROFILES,
+ * COMPOSE_FILE and other COMPOSE_* options, or feed ${...} interpolation in compose.yaml.
+ */
+const COMPOSE_ENV_FILE = "/work/epiq.compose.env";
 
 /** Files never uploaded from a submission (dev runner; production intake has its own rules). */
 export function defaultSubmissionIgnore(rel: string): boolean {
@@ -179,6 +185,7 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     await tgt.uploadDir(req.submission.dir, "/work/src", { ignore: defaultSubmissionIgnore });
     const overlay = buildOverlay({ analysis, services: req.problem.services, publicBaseUrl: tgt.appUrl });
     await tgt.writeFile("/work/epiq.overlay.yaml", overlay.yaml);
+    await tgt.writeFile(COMPOSE_ENV_FILE, "# judge-owned and intentionally empty\n");
     const compose = (...args: string[]) => [
       "docker",
       "compose",
@@ -186,6 +193,8 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
       "sub",
       "--project-directory",
       "/work/src",
+      "--env-file",
+      COMPOSE_ENV_FILE,
       "-f",
       `/work/src/${intake.composeFile}`,
       "-f",

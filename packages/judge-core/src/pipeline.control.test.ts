@@ -478,3 +478,18 @@ describe("the judge's database", () => {
     }
   });
 });
+
+describe("compose configuration", () => {
+  it("every compose call uses the judge's empty env file, never the submission's .env", async () => {
+    const h = setup({ metas: [DURABILITY, DUMP, DB_PAUSE] });
+    await h.run();
+    const composeCmds = h.target.calls.filter((c) => c[0] === "docker" && c[1] === "compose");
+    expect(composeCmds.length).toBeGreaterThan(5);
+    const envFile = arg(composeCmds[0] ?? [], "--env-file");
+    expect(envFile).toMatch(/^\/work\/epiq/);
+    for (const c of composeCmds) expect(arg(c, "--env-file")).toBe(envFile);
+    const content = h.target.files.get(envFile);
+    expect(content).toBeDefined();
+    expect(content?.split("\n").filter((l) => l.trim() !== "" && !l.startsWith("#"))).toEqual([]);
+  });
+});
