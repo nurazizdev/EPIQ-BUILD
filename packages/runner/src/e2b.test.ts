@@ -6,7 +6,8 @@ import {
   SandboxUnreachableError,
   TimeoutError,
 } from "e2b";
-import { E2BBox, isCommandDeadline } from "./e2b.ts";
+import { BASE_IMAGE_ALLOWLIST, checkDockerfileBaseImages } from "../../judge-core/src/composeProfile.ts";
+import { BASE_IMAGE_BUILD_NEEDS, BUILD_ALLOWLIST, BUILD_HOSTS, E2BBox, isCommandDeadline } from "./e2b.ts";
 
 type RunOpts = {
   timeoutMs?: number;
@@ -111,5 +112,71 @@ describe("E2BBox.exec error mapping (F00)", () => {
     await expect(new E2BBox(f.asSdk).exec(["true"], { timeoutMs: 60_000 })).rejects.toThrow(
       /requestTimeoutMs/,
     );
+  });
+});
+
+describe("build allowlist (F01, F07)", () => {
+  // Test-only reach into judge-core: the runner must not depend on it, but the two lists must agree.
+  const hubFamilies = (): string[] => {
+    const families: string[] = [];
+    for (const re of BASE_IMAGE_ALLOWLIST.slice(0, 2)) {
+      // The alternation right before the tag group, e.g. "(node|python|...)(:" or "(oven\/bun|...)(:".
+      const m = /\(((?:[\w\\/-]+\|)+[\w\\/-]+)\)\(:/.exec(re.source);
+      if (!m?.[1]) throw new Error(`cannot read the families out of ${re.source}`);
+      families.push(...m[1].split("|").map((f) => f.replaceAll("\\/", "/")));
+    }
+    return families;
+  };
+
+  it("covers Docker Hub's auth, registry and blob CDN hosts", () => {
+    for (const h of [
+      "auth.docker.io",
+      "registry-1.docker.io",
+      "production.cloudfront.docker.com",
+      "production.cloudflare.docker.com",
+      "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com",
+    ]) {
+      expect(BUILD_ALLOWLIST).toContain(h);
+    }
+  });
+
+  it("covers the registries JUDGE_SPEC §5 promises", () => {
+    for (const h of [
+      "registry.npmjs.org",
+      "pypi.org",
+      "proxy.golang.org",
+      "repo.maven.apache.org",
+      "index.crates.io",
+      "deb.debian.org",
+      "dl-cdn.alpinelinux.org",
+    ]) {
+      expect(BUILD_ALLOWLIST).toContain(h);
+    }
+  });
+
+  it("has an entry for every base-image family the Compose Profile admits, and nothing else", () => {
+    const families = [...hubFamilies(), "mcr.microsoft.com/dotnet", "gcr.io/distroless", "scratch"];
+    expect(new Set(Object.keys(BASE_IMAGE_BUILD_NEEDS))).toEqual(new Set(families));
+    const samples: Record<string, string> = {
+      "mcr.microsoft.com/dotnet": "mcr.microsoft.com/dotnet/sdk:9.0",
+      "gcr.io/distroless": "gcr.io/distroless/static-debian12",
+      scratch: "scratch",
+    };
+    for (const family of families) {
+      const image = samples[family] ?? `${family}:latest`;
+      expect(checkDockerfileBaseImages(`FROM ${image}\n`), image).toEqual([]);
+      for (const eco of BASE_IMAGE_BUILD_NEEDS[family]?.needs ?? []) {
+        for (const h of BUILD_HOSTS[eco]) expect(BUILD_ALLOWLIST, `${family} needs ${h}`).toContain(h);
+      }
+    }
+  });
+
+  it("never wildcards a multi-tenant suffix", () => {
+    for (const h of BUILD_ALLOWLIST) {
+      if (!h.startsWith("*.")) continue;
+      expect(h).not.toMatch(
+        /amazonaws\.com$|cloudflarestorage\.com$|githubusercontent\.com$|googleapis\.com$/,
+      );
+    }
   });
 });

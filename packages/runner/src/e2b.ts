@@ -33,17 +33,114 @@ export const E2B_RUNNER_CLASS = "e2b";
 export const E2B_TARGET_TEMPLATE = "epiq-target";
 export const E2B_TESTER_TEMPLATE = "epiq-tester";
 
-/** Registry hosts a build may reach. SPIKE: confirm Docker Hub's blob CDN host and anything else pulls need. */
-export const BUILD_ALLOWLIST: readonly string[] = [
-  "registry-1.docker.io",
-  "auth.docker.io",
-  "production.cloudflare.docker.com",
-  "registry.npmjs.org",
-  "pypi.org",
-  "files.pythonhosted.org",
-  "dl-cdn.alpinelinux.org",
-  "deb.debian.org",
-];
+/**
+ * Hosts a build may reach (JUDGE_SPEC §5 stage 1), by what needs them. E2B matches domains by SNI (443) or Host
+ * (80) only. Exact hostnames, except for wildcards under a suffix one vendor owns; never a wildcard over a
+ * multi-tenant suffix (amazonaws.com, r2.cloudflarestorage.com, githubusercontent.com, storage.googleapis.com),
+ * which anyone can serve from. Redirect targets were checked with anonymous requests on 2026-12-20.
+ * SPIKE: spikes/e2b pulls and builds under exactly this list and prints the hosts dockerd was refused.
+ */
+export const BUILD_HOSTS = {
+  dockerHub: [
+    "registry-1.docker.io",
+    "auth.docker.io",
+    // Blob downloads redirect to a CDN. Anonymous pulls were redirected to production.cloudfront.docker.com
+    // (checked 2026-12-20), the host docs.docker.com/desktop/setup/allow-list lists for pull/push today.
+    // An earlier revision of that page listed production.cloudflare.docker.com for paid plans and this R2
+    // bucket for personal/anonymous pulls, and CI reports show the S3 bucket too, so all four stay until the
+    // spike shows which ones a pull from E2B really uses. SPIKE.
+    "production.cloudfront.docker.com",
+    "production.cloudflare.docker.com",
+    "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com",
+    "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com",
+  ],
+  // mcr.microsoft.com redirects blobs to a regional <region>.data.mcr.microsoft.com host.
+  mcr: ["mcr.microsoft.com", "*.data.mcr.microsoft.com"],
+  // gcr.io serves blobs from gcr.io itself (/artifacts-downloads/...).
+  gcr: ["gcr.io"],
+  debian: ["deb.debian.org", "security.debian.org"],
+  ubuntu: ["archive.ubuntu.com", "security.ubuntu.com"],
+  alpine: ["dl-cdn.alpinelinux.org"],
+  // registry.yarnpkg.com is yarn v1's default registry; corepack fetches yarn berry from repo.yarnpkg.com.
+  npm: ["registry.npmjs.org", "registry.yarnpkg.com", "repo.yarnpkg.com"],
+  python: ["pypi.org", "files.pythonhosted.org"],
+  // Modules the proxy lacks fall back to `direct` (git hosts), which stays closed.
+  go: ["proxy.golang.org", "sum.golang.org"],
+  // static.rust-lang.org: rustup, when rust-toolchain.toml asks for another toolchain.
+  rust: ["index.crates.io", "static.crates.io", "crates.io", "static.rust-lang.org"],
+  // The Gradle wrapper's distribution download redirects to GitHub releases, which stay closed: use the
+  // gradle image's own Gradle rather than ./gradlew.
+  jvm: [
+    "repo.maven.apache.org",
+    "repo1.maven.org",
+    "plugins.gradle.org",
+    "plugins-artifacts.gradle.org",
+    "services.gradle.org",
+  ],
+  ruby: ["rubygems.org", "index.rubygems.org"],
+  // Packagist serves metadata only; most dist archives come from codeload.github.com, which stays closed.
+  php: ["repo.packagist.org", "packagist.org"],
+  deno: ["jsr.io", "deno.land"],
+  hex: ["repo.hex.pm", "builds.hex.pm"],
+  // cabal only: stack's snapshot index lives on GitHub.
+  haskell: ["hackage.haskell.org"],
+  perl: ["cpan.metacpan.org", "fastapi.metacpan.org", "www.cpan.org"],
+  nuget: ["api.nuget.org"],
+} as const satisfies Record<string, readonly string[]>;
+export type BuildEcosystem = keyof typeof BUILD_HOSTS;
+
+/**
+ * What each base-image family in the Compose Profile's BASE_IMAGE_ALLOWLIST (judge-core composeProfile.ts)
+ * needs from BUILD_HOSTS: its registry, its distro's package mirror, its language's package registry. A unit test
+ * keeps the two lists in step. `unsupported` names families whose usual build cannot work under this allowlist.
+ */
+export const BASE_IMAGE_BUILD_NEEDS: Readonly<
+  Record<string, { needs: readonly BuildEcosystem[]; caveat?: string; unsupported?: string }>
+> = {
+  node: { needs: ["dockerHub", "debian", "alpine", "npm"] },
+  python: { needs: ["dockerHub", "debian", "alpine", "python"] },
+  golang: { needs: ["dockerHub", "debian", "alpine", "go"] },
+  rust: { needs: ["dockerHub", "debian", "alpine", "rust"] },
+  "eclipse-temurin": { needs: ["dockerHub", "ubuntu", "alpine", "jvm"] },
+  amazoncorretto: {
+    needs: ["dockerHub", "alpine", "jvm"],
+    caveat: "the Amazon Linux variants' dnf/yum repositories are regional S3 buckets and stay closed",
+  },
+  php: {
+    needs: ["dockerHub", "debian", "alpine", "php"],
+    caveat: "composer dists hosted on GitHub (most of Packagist) cannot be downloaded",
+  },
+  ruby: { needs: ["dockerHub", "debian", "alpine", "ruby"] },
+  alpine: { needs: ["dockerHub", "alpine"] },
+  debian: { needs: ["dockerHub", "debian"] },
+  ubuntu: { needs: ["dockerHub", "ubuntu"] },
+  busybox: { needs: ["dockerHub"] },
+  nginx: { needs: ["dockerHub", "debian", "alpine"] },
+  caddy: { needs: ["dockerHub", "alpine", "go"] },
+  httpd: { needs: ["dockerHub", "debian", "alpine"] },
+  openjdk: {
+    needs: ["dockerHub", "jvm"],
+    caveat: "the deprecated openjdk images are Oracle Linux based; their microdnf repositories stay closed",
+  },
+  gradle: { needs: ["dockerHub", "ubuntu", "alpine", "jvm"] },
+  maven: { needs: ["dockerHub", "ubuntu", "alpine", "jvm"] },
+  elixir: { needs: ["dockerHub", "debian", "alpine", "hex"] },
+  erlang: { needs: ["dockerHub", "debian", "alpine", "hex"] },
+  haskell: { needs: ["dockerHub", "debian", "haskell"] },
+  swift: {
+    needs: ["dockerHub", "ubuntu"],
+    unsupported: "SwiftPM fetches every dependency from its git host (mostly github.com), which stays closed",
+  },
+  perl: { needs: ["dockerHub", "debian", "perl"] },
+  "oven/bun": { needs: ["dockerHub", "debian", "alpine", "npm"] },
+  "denoland/deno": { needs: ["dockerHub", "debian", "deno", "npm"] },
+  "mcr.microsoft.com/dotnet": { needs: ["mcr", "debian", "ubuntu", "alpine", "nuget"] },
+  "gcr.io/distroless": { needs: ["gcr"] },
+  scratch: { needs: [] },
+};
+
+/** Every host a build may reach, deduplicated. */
+export const BUILD_ALLOWLIST: readonly string[] = [...new Set(Object.values(BUILD_HOSTS).flat())];
 
 const APP_PORT = 8080;
 const MAX_OUTPUT = 8 * 1024 * 1024;
