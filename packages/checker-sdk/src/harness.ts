@@ -2,7 +2,7 @@
  * Checker harness: runs inside the tester sandbox.
  *
  *   node harness.ts list   --tests <dir>
- *   node harness.ts health --url <baseUrl> --timeout <seconds>
+ *   node harness.ts health --config <file> --timeout <seconds>
  *   node harness.ts run    --tests <dir> --config <file> --ids <a,b> --phase <name> --final <0|1> --out <file>
  *
  * Output files follow epiq/check-results@1. Non-final phases only emit results for checks that ended early.
@@ -22,7 +22,6 @@ const { positionals, values } = parseArgs({
     phase: { type: "string", default: "run" },
     final: { type: "string", default: "1" },
     out: { type: "string" },
-    url: { type: "string" },
     timeout: { type: "string", default: "90" },
     "state-dir": { type: "string", default: "/work/state" },
   },
@@ -62,13 +61,23 @@ async function cmdList(): Promise<void> {
   process.stdout.write(JSON.stringify(metas));
 }
 
+interface TesterConfig {
+  baseUrl: string;
+  seed: number;
+  headers?: Record<string, string>;
+}
+
+const readConfig = (): TesterConfig =>
+  JSON.parse(readFileSync(values.config ?? "/work/config.json", "utf8")) as TesterConfig;
+
 async function cmdHealth(): Promise<void> {
-  const url = `${values.url}/health`;
+  const config = readConfig();
+  const url = `${config.baseUrl}/health`;
   const deadline = Date.now() + Number(values.timeout) * 1000;
   let last = "";
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(2000) });
+      const res = await fetch(url, { headers: config.headers ?? {}, signal: AbortSignal.timeout(2000) });
       if (res.status === 200) {
         process.stdout.write(JSON.stringify({ ok: true }));
         return;
@@ -84,10 +93,7 @@ async function cmdHealth(): Promise<void> {
 
 async function cmdRun(): Promise<void> {
   const checks = await loadChecks(values.tests ?? "/work/tests");
-  const config = JSON.parse(readFileSync(values.config ?? "/work/config.json", "utf8")) as {
-    baseUrl: string;
-    seed: number;
-  };
+  const config = readConfig();
   const ids = (values.ids ?? "").split(",").filter(Boolean);
   const phaseName = values.phase ?? "run";
   const isFinal = values.final !== "0";
@@ -124,6 +130,7 @@ async function cmdRun(): Promise<void> {
       seed: config.seed,
       stateDir: values["state-dir"] ?? "/work/state",
       stage: check.meta.stage,
+      ...(config.headers ? { headers: config.headers } : {}),
     });
     // Security/reliability FAIL means "breach / failure proven". Anything short of an explicit ctx.fail()
     // (failed setup, unexpected response shape, timeout) is INCONCLUSIVE there, never a false breach.

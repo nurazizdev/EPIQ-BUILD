@@ -91,6 +91,8 @@ export interface Ctx {
    * INCONCLUSIVE for security/reliability checks (never "breach") and FAIL for functional checks.
    */
   precondition(condition: unknown, message: string): void;
+  /** Judge-side problem (missing artifact, package bug): the check ends as ERROR, never blamed on the contestant. */
+  judgeError(message: string): never;
 }
 
 /** Thrown for judge-side problems (bad package, harness bug). Becomes outcome ERROR, never blamed on the contestant. */
@@ -116,6 +118,8 @@ export function createContext(opts: {
   seed: number;
   stateDir: string;
   stage: Stage;
+  /** Sent with every request (runner-specific, e.g. sandbox traffic tokens). Not recorded as evidence. */
+  headers?: Record<string, string>;
 }): {
   ctx: Ctx;
   evidence: EvidenceEntry[];
@@ -126,7 +130,7 @@ export function createContext(opts: {
   const statePath = join(opts.stateDir, `${opts.checkId}.json`);
 
   const request: Ctx["request"] = async (method, path, o = {}) => {
-    const headers: Record<string, string> = { ...(o.headers ?? {}) };
+    const headers: Record<string, string> = { ...(opts.headers ?? {}), ...(o.headers ?? {}) };
     let body: string | undefined = o.body;
     if (o.json !== undefined) {
       body = JSON.stringify(o.json);
@@ -218,6 +222,9 @@ export function createContext(opts: {
     skip: (message) => ({ outcome: "SKIPPED", message }),
     precondition(condition: unknown, message: string): void {
       if (!condition) throw new PreconditionError(message);
+    },
+    judgeError(message: string): never {
+      throw new CheckError(message);
     },
   };
   return { ctx, evidence };

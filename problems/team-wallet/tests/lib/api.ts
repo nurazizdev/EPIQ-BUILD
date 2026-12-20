@@ -11,6 +11,9 @@ export interface User {
   id: string;
 }
 
+/** Anything that carries a bearer token. */
+export type Auth = Pick<User, "token">;
+
 export interface Wallet {
   id: string;
   name: string;
@@ -34,7 +37,7 @@ export async function newUser(ctx: Ctx, prefix = "u"): Promise<User> {
   return { username, password, token: login.json.token, id: reg.json.id };
 }
 
-export async function newWallet(ctx: Ctx, user: User, name = "team"): Promise<Wallet> {
+export async function newWallet(ctx: Ctx, user: Auth, name = "team"): Promise<Wallet> {
   const res = await ctx.post("/wallets", { name }, { token: user.token });
   ctx.precondition(
     res.status === 201 && typeof res.json?.id === "string",
@@ -45,7 +48,7 @@ export async function newWallet(ctx: Ctx, user: User, name = "team"): Promise<Wa
 
 export function deposit(
   ctx: Ctx,
-  user: User,
+  user: Auth,
   walletId: string,
   amount: string,
   key = ctx.rand("dep"),
@@ -57,7 +60,7 @@ export function deposit(
   );
 }
 
-export async function funded(ctx: Ctx, user: User, amount: string, name = "funded"): Promise<Wallet> {
+export async function funded(ctx: Ctx, user: Auth, amount: string, name = "funded"): Promise<Wallet> {
   const w = await newWallet(ctx, user, name);
   const d = await deposit(ctx, user, w.id, amount);
   ctx.precondition(d.status === 201, `deposit failed: HTTP ${d.status}`);
@@ -66,7 +69,7 @@ export async function funded(ctx: Ctx, user: User, amount: string, name = "funde
 
 export function transfer(
   ctx: Ctx,
-  user: User,
+  user: Auth,
   from: string,
   to: string,
   amount: string,
@@ -79,14 +82,14 @@ export function transfer(
   );
 }
 
-export async function balance(ctx: Ctx, user: User, walletId: string): Promise<string | null> {
+export async function balance(ctx: Ctx, user: Auth, walletId: string): Promise<string | null> {
   const res = await ctx.get(`/wallets/${walletId}`, { token: user.token });
   return res.status === 200 && typeof res.json?.balance === "string" ? res.json.balance : null;
 }
 
 export async function addMember(
   ctx: Ctx,
-  owner: User,
+  owner: Auth,
   walletId: string,
   member: User,
   role: "member" | "viewer",

@@ -203,8 +203,7 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     const bootMs = req.problem.limits.boot_seconds * 1000;
     const up = await tgt.exec(compose("up", "-d", "--no-build", "--pull", "never"), { timeoutMs: bootMs });
     const healthy =
-      up.exitCode === 0 &&
-      (await waitHealthy(tester, tgt.appUrl, Math.max(5_000, bootMs - (Date.now() - since))));
+      up.exitCode === 0 && (await waitHealthy(tester, Math.max(5_000, bootMs - (Date.now() - since))));
     if (!healthy) {
       debug.appLogs = tail(
         (await tgt.exec(compose("logs", "--no-color", "--tail", "200"), { timeoutMs: 30_000 })).stdout,
@@ -303,14 +302,15 @@ async function setupTester(req: JudgeRequest, runId: string, target: TargetSandb
   await tester.writeFile("/work/package.json", JSON.stringify({ type: "module", private: true }));
   await tester.writeFile(
     "/work/config.json",
-    JSON.stringify({ baseUrl: target.appUrl, seed: randomInt(1, 2 ** 31) }),
+    JSON.stringify({ baseUrl: target.appUrl, seed: randomInt(1, 2 ** 31), headers: target.appHeaders }),
   );
   return tester;
 }
 
-async function waitHealthy(tester: Sandbox, appUrl: string, timeoutMs: number): Promise<boolean> {
+/** Poll GET /health from the tester (uses /work/config.json for the URL and headers). */
+async function waitHealthy(tester: Sandbox, timeoutMs: number): Promise<boolean> {
   const secs = String(Math.max(1, Math.round(timeoutMs / 1000)));
-  const r = await tester.exec([...HARNESS, "health", "--url", appUrl, "--timeout", secs], {
+  const r = await tester.exec([...HARNESS, "health", "--config", "/work/config.json", "--timeout", secs], {
     timeoutMs: timeoutMs + 15_000,
   });
   try {
@@ -471,7 +471,7 @@ async function control(
     case "restart_app": {
       const r = await exec(["start", "app"]);
       if (r.exitCode !== 0) return judgeFail("restart_app failed", r);
-      const ok = await waitHealthy(rc.tester, rc.target.appUrl, rc.req.problem.limits.boot_seconds * 1000);
+      const ok = await waitHealthy(rc.tester, rc.req.problem.limits.boot_seconds * 1000);
       if (!ok) {
         return {
           id: m.id,
@@ -502,6 +502,8 @@ async function control(
         120_000,
       );
       if (r.exitCode !== 0) return judgeFail("dump_db failed", r);
+      // A cut-off dump could hide exactly the rows a white-box check looks for: never judge on it.
+      if (r.truncated) return errorResult(m.id, "dump_db output exceeded the capture limit");
       await rc.tester.writeFile(`/work/state/${m.id}/db_dump.sql`, r.stdout);
       return null;
     }
@@ -513,7 +515,7 @@ async function restore(rc: RunCtx, env: { dbPaused: boolean; appDown: boolean })
   if (env.dbPaused) await rc.target.exec(rc.compose("unpause", POSTGRES_SERVICE), { timeoutMs: 60_000 });
   if (env.appDown) {
     await rc.target.exec(rc.compose("start", "app"), { timeoutMs: 60_000 });
-    await waitHealthy(rc.tester, rc.target.appUrl, rc.req.problem.limits.boot_seconds * 1000);
+    await waitHealthy(rc.tester, rc.req.problem.limits.boot_seconds * 1000);
   }
 }
 

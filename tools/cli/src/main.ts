@@ -20,6 +20,7 @@ import {
   lintPackage,
   loadPackage,
   materialize,
+  snapshotPackage,
   type ProblemPackage,
   type Reference,
 } from "./problemPackage.ts";
@@ -130,6 +131,15 @@ interface RefRun {
 async function cmdValidate(): Promise<number> {
   const dir = positionals[2];
   if (!dir) throw new Error("usage: epiq problem validate <package-dir>");
+  const snap = snapshotPackage(dir);
+  try {
+    return await validateSnapshot(snap.dir);
+  } finally {
+    snap.cleanup();
+  }
+}
+
+async function validateSnapshot(dir: string): Promise<number> {
   const pkg = loadPackage(dir);
   const lint = await lintPackage(pkg);
   for (const w of lint.warnings) console.log(c.yellow(`warning: ${w}`));

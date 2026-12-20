@@ -1,0 +1,5 @@
+verdict: SECURITY_BREACH
+failing: [S.storage.plaintext-password]
+note: >
+  Passwords are stored and compared as plain text ("hash later"). Anyone with read access to the
+  database, a backup or a SQL injection gets every user's password (CWE-256).

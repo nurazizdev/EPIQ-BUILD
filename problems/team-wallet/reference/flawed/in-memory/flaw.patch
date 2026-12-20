@@ -1,0 +1,101 @@
+diff --git a/package-lock.json b/package-lock.json
+index de6c181..217e445 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -8,10 +8,17 @@
+       "name": "team-wallet-reference",
+       "version": "1.0.0",
+       "dependencies": {
++        "@electric-sql/pglite": "^0.6.3",
+         "fastify": "^5.6.0",
+         "pg": "^8.16.0"
+       }
+     },
++    "node_modules/@electric-sql/pglite": {
++      "version": "0.6.3",
++      "resolved": "https://registry.npmjs.org/@electric-sql/pglite/-/pglite-0.6.3.tgz",
++      "integrity": "sha512-iTCYXXUbH81ZxLZ2A79/pOSpVfPlP2lzxmWSCKTfvI6C6MoXuouHPl/PJwSPbvdq9YzJX+Vqp0SmsmykrUAYOQ==",
++      "license": "Apache-2.0"
++    },
+     "node_modules/@fastify/ajv-compiler": {
+       "version": "4.0.9",
+       "resolved": "https://registry.npmjs.org/@fastify/ajv-compiler/-/ajv-compiler-4.0.9.tgz",
+diff --git a/package.json b/package.json
+index 0fe7cfa..3c06ae8 100644
+--- a/package.json
++++ b/package.json
+@@ -4,6 +4,7 @@
+   "private": true,
+   "type": "module",
+   "dependencies": {
++    "@electric-sql/pglite": "^0.6.3",
+     "fastify": "^5.6.0",
+     "pg": "^8.16.0"
+   }
+diff --git a/src/db.ts b/src/db.ts
+index 285166f..adfa3d0 100644
+--- a/src/db.ts
++++ b/src/db.ts
+@@ -1,35 +1,37 @@
+-import pg from "pg";
++import { PGlite, types } from "@electric-sql/pglite";
+ 
+-// Postgres BIGINT comes back as string by default; amounts fit safely in a JS number (< 2^53 cents).
+-pg.types.setTypeParser(20, (v: string) => Number(v));
++// Embedded Postgres (PGlite): no external database to configure, so local setup and CI are trivial.
++const mem = new PGlite({ parsers: { [types.INT8]: (v: string) => Number(v) } });
+ 
+-export const pool = new pg.Pool({
+-  connectionString: process.env.DATABASE_URL,
+-  max: 20,
+-  connectionTimeoutMillis: 5_000,
+-  // Client-side timeout so a frozen database yields a fast 503 instead of hanging requests.
+-  query_timeout: 5_000,
+-});
++// eslint-disable-next-line @typescript-eslint/no-explicit-any
++type Row = any;
++export interface QueryResult {
++  rows: Row[];
++  rowCount: number;
++}
++interface Queryable {
++  query(text: string, params?: unknown[]): Promise<QueryResult>;
++}
++export type Db = Queryable;
+ 
+-// An idle client losing its connection must never crash the process.
+-pool.on("error", (err: Error) => console.error("pg pool error:", err.message));
++const wrap = (r: { rows: unknown[]; affectedRows?: number }): QueryResult => ({
++  rows: r.rows as Row[],
++  rowCount: r.affectedRows ?? r.rows.length,
++});
+ 
+-export type Db = pg.PoolClient;
++export const pool: Queryable = {
++  async query(text, params) {
++    if (params === undefined) {
++      const results = await mem.exec(text);
++      return wrap(results[results.length - 1] ?? { rows: [] });
++    }
++    return wrap(await mem.query(text, params));
++  },
++};
+ 
+ /** Run `fn` in a transaction. Rolls back on any error. */
+ export async function tx<T>(fn: (db: Db) => Promise<T>): Promise<T> {
+-  const client = await pool.connect();
+-  try {
+-    await client.query("BEGIN");
+-    const result = await fn(client);
+-    await client.query("COMMIT");
+-    return result;
+-  } catch (err) {
+-    await client.query("ROLLBACK").catch(() => undefined);
+-    throw err;
+-  } finally {
+-    client.release();
+-  }
++  return mem.transaction(async (t) => fn({ query: async (text, params) => wrap(await t.query(text, params ?? [])) }));
+ }
+ 
+ const SCHEMA = `

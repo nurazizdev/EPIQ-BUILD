@@ -1,0 +1,321 @@
+openapi: 3.1.0
+info:
+  title: Team Wallet API
+  version: "1.0.0"
+  description: |
+    Public contract for the EPIQ BUILD problem **Team Wallet**. Hidden checks test exactly this contract,
+    plus the security and reliability rules in the statement.
+
+    Conventions:
+    - JSON request and response bodies (`application/json`). Errors SHOULD use `application/problem+json`
+      (`{ "type", "title", "status" }`); checks only rely on the status code.
+    - Money is a decimal **string** with up to 2 decimals in requests (`"12.3"`, `"12.34"`) and exactly 2 in
+      responses (`"12.30"`). Requests accept `0.01` to `1000000.00` per operation. Never use floats.
+    - Authentication: `Authorization: Bearer <token>` from `POST /auth/login`. Tokens are valid for at
+      least 1 hour. Missing or invalid token → `401`.
+    - Wallet visibility: a user who is not a member of a wallet MUST get `404` (preferred) or `403` for every
+      wallet-scoped endpoint, and the response MUST NOT contain any of the wallet's data.
+    - Roles: `owner` (everything), `member` (read, deposit, transfer out), `viewer` (read only).
+      A member or viewer calling an owner-only or write endpoint on a wallet they belong to → `403`.
+servers:
+  - url: http://localhost:8080
+security:
+  - bearer: []
+
+paths:
+  /health:
+    get:
+      summary: Liveness probe used by the judge to detect that the app is up
+      security: []
+      responses:
+        "200":
+          description: The app is ready to serve requests
+          content:
+            application/json:
+              schema: { type: object, properties: { status: { const: ok } } }
+
+  /auth/register:
+    post:
+      summary: Create a user
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Credentials" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, username]
+                properties:
+                  id: { type: string }
+                  username: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { description: Username already taken }
+
+  /auth/login:
+    post:
+      summary: Exchange credentials for a bearer token
+      description: |
+        After **10 failed logins for one account within 60 seconds**, further logins for that account return
+        `429` until the window passes (even with the right password). Limits are per account, never per IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Credentials" }
+      responses:
+        "200":
+          description: Logged in
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token]
+                properties:
+                  token: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { description: Unknown username or wrong password (indistinguishable) }
+        "429": { description: Too many failed logins for this account }
+
+  /wallets:
+    get:
+      summary: Wallets the caller is a member of (any role)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Wallet" } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      summary: Create a wallet; the caller becomes its owner
+      description: Only `name` is read from the body. A new wallet always starts at `"0.00"`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Wallet" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /wallets/{id}:
+    parameters:
+      - $ref: "#/components/parameters/WalletId"
+    get:
+      summary: One wallet, with the caller's role in it
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Wallet" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotVisible" }
+
+  /wallets/{id}/members:
+    parameters:
+      - $ref: "#/components/parameters/WalletId"
+    post:
+      summary: Add an existing user to the wallet (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, role]
+              properties:
+                username: { type: string }
+                role: { enum: [member, viewer] }
+      responses:
+        "201":
+          description: Added
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [wallet_id, username, role]
+                properties:
+                  wallet_id: { type: string }
+                  username: { type: string }
+                  role: { enum: [member, viewer] }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { description: The caller is a member or viewer of this wallet, not its owner }
+        "404": { description: Wallet not visible to the caller, or no such username }
+        "409": { description: The user is already in this wallet }
+
+  /wallets/{id}/deposits:
+    parameters:
+      - $ref: "#/components/parameters/WalletId"
+      - $ref: "#/components/parameters/IdempotencyKey"
+    post:
+      summary: Simulated deposit (owner or member)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { $ref: "#/components/schemas/Amount" }
+      responses:
+        "201":
+          description: Deposited
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, wallet_id, type, amount, created_at]
+                properties:
+                  id: { type: string }
+                  wallet_id: { type: string }
+                  type: { const: deposit }
+                  amount: { $ref: "#/components/schemas/Money" }
+                  created_at: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { description: The caller is a viewer }
+        "404": { $ref: "#/components/responses/NotVisible" }
+
+  /transfers:
+    parameters:
+      - $ref: "#/components/parameters/IdempotencyKey"
+    post:
+      summary: Move money between two wallets (owner or member of the source)
+      description: |
+        The caller needs no role in the destination wallet. The source can never go below `0.00`, even
+        under concurrent requests. A successful transfer appears in both wallets' histories.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from_wallet_id, to_wallet_id, amount]
+              properties:
+                from_wallet_id: { type: string }
+                to_wallet_id: { type: string }
+                amount: { $ref: "#/components/schemas/Amount" }
+      responses:
+        "201":
+          description: Transferred
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, from_wallet_id, to_wallet_id, amount, created_at]
+                properties:
+                  id: { type: string }
+                  from_wallet_id: { type: string }
+                  to_wallet_id: { type: string }
+                  amount: { $ref: "#/components/schemas/Money" }
+                  created_at: { type: string, format: date-time }
+        "400": { description: Invalid amount, missing Idempotency-Key, or source equals destination }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { description: The caller is a viewer of the source wallet }
+        "404": { description: Source wallet not visible to the caller, or destination does not exist }
+        "422": { description: Insufficient funds in the source wallet }
+
+  /wallets/{id}/transactions:
+    parameters:
+      - $ref: "#/components/parameters/WalletId"
+    get:
+      summary: Transaction history, newest first, cursor-paginated (any role)
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: cursor
+          in: query
+          description: Opaque value from a previous page's `next_cursor`.
+          schema: { type: string }
+      responses:
+        "200":
+          description: One page. Following `next_cursor` until it is null lists every transaction exactly once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, type, amount, counterparty_wallet_id, created_at]
+                      properties:
+                        id: { type: string }
+                        type: { enum: [deposit, transfer_in, transfer_out] }
+                        amount: { $ref: "#/components/schemas/Money" }
+                        counterparty_wallet_id:
+                          type: [string, "null"]
+                          description: The other wallet of a transfer; null for deposits
+                        created_at: { type: string, format: date-time }
+                  next_cursor: { type: [string, "null"] }
+        "400": { description: Invalid limit or cursor }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotVisible" }
+
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  parameters:
+    WalletId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        1–128 characters, scoped to the calling user. Repeating a request with the same key MUST NOT move money
+        again; it returns the original status and body (including an original error). Missing key → `400`.
+      schema: { type: string, minLength: 1, maxLength: 128 }
+  schemas:
+    Credentials:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string, pattern: "^[A-Za-z0-9_]{3,32}$" }
+        password: { type: string, minLength: 8, maxLength: 128 }
+    Amount:
+      description: Positive decimal string, at most 2 decimals, 0.01 to 1000000.00
+      type: string
+      pattern: '^(0|[1-9][0-9]{0,8})(\.[0-9]{1,2})?$'
+      examples: ["12.34", "5", "0.5"]
+    Money:
+      description: Decimal string with exactly 2 decimals
+      type: string
+      pattern: '^(0|[1-9][0-9]*)\.[0-9]{2}$'
+    Wallet:
+      type: object
+      required: [id, name, balance, role]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        balance: { $ref: "#/components/schemas/Money" }
+        role: { enum: [owner, member, viewer] }
+  responses:
+    BadRequest: { description: Validation error (including malformed JSON) }
+    Unauthorized: { description: Missing, malformed, expired or forged token }
+    NotVisible: { description: No such wallet, or the caller is not a member of it }

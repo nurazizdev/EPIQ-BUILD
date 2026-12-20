@@ -1,0 +1,86 @@
+# Team Wallet
+
+A student club, a family, a startup team: they all share money. Build the **backend API for shared team
+wallets**. People register, create wallets, invite each other, deposit money and move it between wallets.
+
+This is real money as far as the judge is concerned. A correct-looking API that lets a stranger read your
+balance, or that pays out twice when two requests arrive at once, is **not accepted**.
+
+## What to build
+
+An HTTP JSON API that follows [`contract/openapi.yaml`](../contract/openapi.yaml) exactly. In short:
+
+- **Accounts.** `POST /auth/register` and `POST /auth/login`. Login returns a bearer token.
+- **Wallets.** Any user can create a wallet and becomes its `owner`. The owner can add other users as
+  `member` or `viewer`.
+- **Roles.**
+
+  | Action | owner | member | viewer | anyone else |
+  |---|---|---|---|---|
+  | See the wallet and its history | ✓ | ✓ | ✓ | `404` |
+  | Deposit, transfer out | ✓ | ✓ | `403` | `404` |
+  | Add members | ✓ | `403` | `403` | `404` |
+
+- **Money.** Amounts are decimal strings (`"12.34"`), never floats. A wallet can never go below `0.00`,
+  whatever happens. Deposits are simulated: no payment provider.
+- **Idempotency.** Every deposit and transfer carries an `Idempotency-Key` header. Retrying with the same
+  key must not move money twice. It returns the first response again.
+- **History.** `GET /wallets/{id}/transactions` lists transactions newest first, with cursor pagination.
+
+## Rules the judge enforces
+
+Besides the contract, your API is attacked and stressed. Without giving away the hidden tests, expect at
+least the following:
+
+- **Authorization.** Every wallet endpoint checks the caller's membership and role, by id, every time.
+- **Authentication.** Tokens can't be forged. Sign them with the `APP_SECRET` you are given, never a
+  constant. Store passwords only as slow salted hashes (bcrypt, scrypt, argon2). After **10 failed logins
+  for one account within 60 seconds**, return `429` for that account. Limit per account, not per IP: all
+  judge traffic comes from one IP.
+- **Concurrency.** Many requests can hit the same wallet at the same moment. Totals must always add up.
+- **Durability.** Once you answered `201`, the money movement must survive your process being killed
+  (`kill -9`) and restarted.
+- **Failure handling.** If the database stalls, answer `503` (or another 5xx) quickly instead of hanging
+  or crashing, and recover by yourself when it comes back. Malformed input gets `400`, never `500`.
+- **Input handling.** Treat every field and query parameter as hostile. That includes the ones you didn't
+  expect anyone to send.
+
+## How your code runs
+
+Submit a repository with a `compose.yaml` at its root that follows the **EPIQ Compose Profile**:
+
+- A service named `app`, built from source (`build:`), listening on port **8080** (`PORT` env var).
+- Up to 3 runtime services. Optionally one service labelled `epiq.role: test` with your own tests.
+- No `image:`, `ports:`, `privileged`, custom networks, bind mounts or host access. Official language and
+  OS base images only (`node`, `python`, `golang`, `eclipse-temurin`, `debian`, …).
+- **Don't run your own database.** The judge provides PostgreSQL 16 and injects:
+
+  | Variable | Meaning |
+  |---|---|
+  | `PORT` | Always `8080` |
+  | `DATABASE_URL` | `postgres://…` connection string |
+  | `APP_SECRET` | 64 random hex characters, different on every run |
+  | `PUBLIC_BASE_URL` | The URL the judge uses to reach you |
+  | `TZ` | `UTC` |
+
+- `GET /health` returns `200` once you're ready. You have **90 seconds** after start.
+- Dependencies are installed during the build (internet allowed, 10 minutes max). At runtime your app has
+  **no internet access**.
+- Resources: 2 vCPU and 4 GiB RAM shared by your services and the database.
+
+[`contract/compose.dev.yaml`](../contract/compose.dev.yaml) starts the same PostgreSQL locally, so you can
+develop against what the judge provides.
+
+## Judging
+
+| Part | Points | How |
+|---|---|---|
+| Functional | 40 | Subtasks F1 auth (20), F2 wallets (20), F3 transfers (40), F4 history (20), scaled to 40. A subtask counts only if all of its checks pass. |
+| Security | 30 | Weighted by severity: critical 10, high 6, medium 3, low 1 |
+| Reliability | 15 | Concurrency, idempotency, durability, failure handling |
+| Performance | 5 | Latency and error rate under a mixed load, relative to the reference solution |
+| Quality | 10 | Static analysis, dependency vulnerabilities, secrets in the repository |
+
+**ACCEPTED** means every blocking check passed: no proven security breach, no reliability failure, no wrong
+behaviour. Otherwise you get the most important failing verdict, for example `SECURITY_BREACH (CWE-639)`.
+During a contest you see pretest results only. The full hidden suite runs after the contest ends.

@@ -1,0 +1,6 @@
+verdict: RELIABILITY_FAILURE
+failing: [R.durability.kill-after-commit, S.storage.plaintext-password]
+note: >
+  Uses an embedded in-process Postgres (PGlite) instead of the provided DATABASE_URL. Everything
+  works until the process dies: after kill -9 and a restart all users, wallets and money are gone.
+  The white-box password check is INCONCLUSIVE because no data reaches the provided database.

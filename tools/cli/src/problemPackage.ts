@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import { CheckMeta, ExpectedOutcome, ProblemConfig } from "@epiq/contracts";
@@ -127,6 +127,23 @@ export async function lintPackage(pkg: ProblemPackage): Promise<LintResult> {
 
   const files = existsSync(pkg.testsDir) ? walk(pkg.testsDir).filter((f) => f.endsWith(".check.ts")) : [];
   if (files.length === 0) errors.push("tests/: no *.check.ts files");
+
+  // Checkers run alone in the tester: runtime imports must stay inside tests/ (or be node: builtins).
+  // Type-only imports (e.g. from the checker SDK) are erased by Node and are fine.
+  const allTs = existsSync(pkg.testsDir) ? walk(pkg.testsDir).filter((f) => f.endsWith(".ts")) : [];
+  for (const file of allTs) {
+    const rel = relative(pkg.dir, file).split(sep).join("/");
+    for (const spec of runtimeImports(readFileSync(file, "utf8"))) {
+      if (spec.startsWith("node:")) continue;
+      const escapes = relative(pkg.testsDir, resolve(dirname(file), spec)).startsWith("..");
+      if (!spec.startsWith(".") || escapes) {
+        errors.push(
+          `${rel}: runtime import "${spec}" is not available in the tester (use "import type" or a file under tests/)`,
+        );
+      }
+    }
+  }
+
   const seen = new Map<string, string>();
   for (const file of files) {
     const rel = relative(pkg.dir, file).split(sep).join("/");
@@ -192,4 +209,27 @@ export async function lintPackage(pkg: ProblemPackage): Promise<LintResult> {
       if (!ids.has(id)) errors.push(`${r.name}: expected failing check ${id} does not exist`);
   }
   return { errors, warnings, checks };
+}
+
+/** Module specifiers of value (non-type) imports and re-exports in a TS source file. */
+export function runtimeImports(source: string): string[] {
+  const out: string[] = [];
+  const re = /^\s*(?:import|export)\s+(type\s+)?(?:[^;]*?\sfrom\s+)?["']([^"']+)["']/gm;
+  for (const m of source.matchAll(re)) {
+    if (!m[1] && m[2]) out.push(m[2]);
+  }
+  return out;
+}
+
+/**
+ * Copy the package to a temp dir so a long validation run judges one consistent version, even if
+ * files are edited meanwhile.
+ */
+export function snapshotPackage(pkgDir: string): { dir: string; cleanup: () => void } {
+  const tmp = mkdtempSync(join(tmpdir(), "epiq-pkg-"));
+  cpSync(resolve(pkgDir), tmp, {
+    recursive: true,
+    filter: (src) => !src.split(sep).some((s) => SKIP_DIRS.has(s)),
+  });
+  return { dir: tmp, cleanup: () => rmSync(tmp, { recursive: true, force: true }) };
 }

@@ -300,6 +300,7 @@ class DockerSandbox implements Sandbox {
 class DockerTarget extends DockerSandbox implements TargetSandbox {
   private readonly runId: string;
   readonly appUrl: string;
+  readonly appHeaders: Readonly<Record<string, string>> = {};
 
   constructor(runner: DockerDevRunner, id: string, runId: string, appUrl: string) {
     super(runner, id);

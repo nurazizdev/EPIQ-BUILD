@@ -18,6 +18,8 @@ export interface ExecResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** Output exceeded the capture limit and was cut off. */
+  truncated?: boolean;
   durationMs: number;
 }
 
@@ -38,6 +40,8 @@ export interface Sandbox {
 export interface TargetSandbox extends Sandbox {
   /** Base URL at which the tester reaches the app's port 8080, e.g. http://epiq-target-abc:8080. */
   readonly appUrl: string;
+  /** Headers the tester must send with every request (e.g. an E2B traffic access token). */
+  readonly appHeaders: Readonly<Record<string, string>>;
   /** Remove internet access (after the build). Must throw if egress still works afterwards. */
   lockNetwork(): Promise<void>;
 }

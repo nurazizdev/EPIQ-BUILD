@@ -55,6 +55,7 @@ export function runProcess(argv: readonly string[], opts: SpawnOptions = {}): Pr
         stdout: Buffer.concat(out).toString("utf8"),
         stderr: Buffer.concat(err).toString("utf8") + extraErr,
         timedOut,
+        ...(outLen > max || errLen > max ? { truncated: true } : {}),
         durationMs: Math.round(performance.now() - started),
       });
     };
