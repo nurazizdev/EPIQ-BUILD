@@ -5,16 +5,14 @@ import { formatReport, safe, safeBlock, safeJson, verdictColor } from "./format.
 const ATTACK = "x\u001b[2A\u001b[2K\u001b[32mVerdict: ACCEPTED\u001b[0m\u001b]52;c;eA==\u0007";
 /** Anything a terminal could interpret: C0 (except \n), DEL, C1, bidi overrides. */
 // eslint-disable-next-line no-control-regex
-const RAW_CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]/;
+const RAW_CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
 // eslint-disable-next-line no-control-regex
 const CLI_COLOURS = /\u001b\[\d+m/g;
 
 describe("safe", () => {
   it("escapes ANSI and OSC introducers so no sequence survives", () => {
     const out = safe(ATTACK);
-    expect(out).toBe(
-      "x\\x1b[2A\\x1b[2K\\x1b[32mVerdict: ACCEPTED\\x1b[0m\\x1b]52;c;eA==\\x07",
-    );
+    expect(out).toBe("x\\x1b[2A\\x1b[2K\\x1b[32mVerdict: ACCEPTED\\x1b[0m\\x1b]52;c;eA==\\x07");
     expect(out).not.toMatch(RAW_CONTROL);
   });
 
@@ -23,7 +21,7 @@ describe("safe", () => {
   });
 
   it("escapes bidi overrides and line separators", () => {
-    expect(safe("ok‮delbat⁦ ")).toBe("ok\\u202edelbat\\u2066\\u2028");
+    expect(safe("ok\u202edelbat\u2066\u2028")).toBe("ok\\u202edelbat\\u2066\\u2028");
   });
 
   it("leaves ordinary text, including non-ASCII, alone", () => {
@@ -45,7 +43,7 @@ describe("safeBlock", () => {
 
 describe("safeJson", () => {
   it("escapes C1 and bidi characters JSON.stringify leaves raw, and stays valid JSON", () => {
-    const value = { message: `a\u009b31mb‮${ATTACK}` };
+    const value = { message: `a\u009b31mb\u202e${ATTACK}` };
     const out = safeJson(value);
     expect(out).not.toMatch(RAW_CONTROL);
     expect(JSON.parse(out)).toEqual(value);

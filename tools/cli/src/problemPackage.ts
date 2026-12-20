@@ -4,12 +4,24 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
-import { Calibration, CheckMeta, ExpectedOutcome, ProblemConfig } from "@epiq/contracts";
+import { Calibration, CheckMeta, ExpectedOutcome, ProblemConfig, RUNNER_CLASSES } from "@epiq/contracts";
+import { GATE_VERDICTS } from "@epiq/judge-core";
+import { calibrationStatus } from "./calibration.ts";
 
 export interface Reference {
   /** e.g. "correct/ts", "flawed/idor" */
@@ -49,20 +61,81 @@ function walk(dir: string): string[] {
   return out;
 }
 
-/** Content hash of the whole package: the "problem version" recorded in reports. */
-export function packageVersion(dir: string): string {
+/**
+ * Files git considers part of the tree under `dir` (tracked, plus untracked files that are not ignored),
+ * as POSIX paths relative to `dir`. null when `dir` is not in a git work tree, git is missing, or git
+ * sees nothing there (e.g. the whole directory is ignored).
+ */
+function gitVisibleFiles(dir: string): Set<string> | null {
+  const r = spawnSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."], {
+    cwd: dir,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (r.error || r.status !== 0) return null;
+  const files = new Set(r.stdout.split("\0").filter(Boolean));
+  return files.size > 0 ? files : null;
+}
+
+export interface FileSetOptions {
+  /**
+   * Honour .gitignore when `dir` is in a git work tree (default true). Snapshots pass false: they already
+   * hold exactly the filtered file set, and a temp dir must not pick up an unrelated enclosing repository.
+   */
+  git?: boolean;
+}
+
+/**
+ * The package's files as the judge sees them, as POSIX paths relative to `dir` in walk order: everything
+ * under `dir` except SKIP_DIRS and, inside a git work tree, git-ignored files (editor folders, caches,
+ * build output, .env). Untracked files that are not ignored count, so uncommitted edits change the
+ * version. The same set is hashed (packageVersion) and copied into snapshots, which the judge uploads.
+ */
+export function packageFiles(dir: string, opts: FileSetOptions = {}): string[] {
+  const root = resolve(dir);
+  const all = walk(root).map((f) => relative(root, f).split(sep).join("/"));
+  const visible = opts.git === false ? null : gitVisibleFiles(root);
+  return visible ? all.filter((f) => visible.has(f)) : all;
+}
+
+/** sha256 over `path NUL content NUL` for each file, in order; 12 hex chars. */
+function hashFiles(root: string, files: readonly string[]): string {
   const h = createHash("sha256");
-  for (const file of walk(dir)) {
-    if (relative(dir, file) === CALIBRATION_FILE) continue;
-    h.update(relative(dir, file).split(sep).join("/"));
+  for (const rel of files) {
+    h.update(rel);
     h.update("\0");
-    h.update(readFileSync(file));
+    h.update(readFileSync(join(root, ...rel.split("/"))));
     h.update("\0");
   }
   return h.digest("hex").slice(0, 12);
 }
 
-export function loadPackage(pkgDir: string): ProblemPackage {
+/**
+ * Content hash of the package: the "problem version" recorded in reports. Covers packageFiles() except
+ * the top-level calibration.yaml (so writing a calibration cannot make it stale).
+ */
+export function packageVersion(dir: string, opts: FileSetOptions = {}): string {
+  const root = resolve(dir);
+  return hashFiles(
+    root,
+    packageFiles(root, opts).filter((f) => f !== CALIBRATION_FILE),
+  );
+}
+
+/** Checker SDK files uploaded to the tester (the pipeline skips *.test.ts). */
+function sdkFiles(dir: string): string[] {
+  const root = resolve(dir);
+  return walk(root)
+    .map((f) => relative(root, f).split(sep).join("/"))
+    .filter((f) => !f.endsWith(".test.ts"));
+}
+
+/** Content hash of the checker SDK as uploaded, recorded in reports (JUDGE_SPEC §10). */
+export function sdkVersion(dir: string): string {
+  return hashFiles(resolve(dir), sdkFiles(dir));
+}
+
+export function loadPackage(pkgDir: string, opts: FileSetOptions = {}): ProblemPackage {
   const dir = resolve(pkgDir);
   const config = ProblemConfig.parse(parse(readFileSync(join(dir, "problem.yaml"), "utf8")));
   const references: Reference[] = [];
@@ -111,7 +184,7 @@ export function loadPackage(pkgDir: string): ProblemPackage {
   return {
     dir,
     config,
-    version: packageVersion(dir),
+    version: packageVersion(dir, opts),
     testsDir: join(dir, "tests"),
     ...(existsSync(contractDir) ? { contractDir } : {}),
     ...(existsSync(calibrationFile)
@@ -126,7 +199,17 @@ export function materialize(ref: Reference): { dir: string; cleanup: () => void 
   if (!ref.patch) return { dir: ref.dir, cleanup: () => undefined };
   const tmp = mkdtempSync(join(tmpdir(), "epiq-ref-"));
   cpSync(ref.dir, tmp, { recursive: true, filter: (src) => !src.split(sep).some((s) => SKIP_DIRS.has(s)) });
-  const r = spawnSync("git", ["apply", "--whitespace=nowarn", ref.patch], { cwd: tmp, encoding: "utf8" });
+  // Outside a repository `git apply` works like patch(1) relative to cwd and refuses paths that leave it
+  // (`..`, absolute) or go through a symlink. GIT_CEILING_DIRECTORIES stops it from discovering an
+  // enclosing repository, where paths would resolve against that repository's root instead.
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(tmp) };
+  delete env["GIT_DIR"];
+  delete env["GIT_WORK_TREE"];
+  const r = spawnSync("git", ["apply", "--whitespace=nowarn", ref.patch], {
+    cwd: tmp,
+    encoding: "utf8",
+    env,
+  });
   if (r.error) {
     rmSync(tmp, { recursive: true, force: true });
     throw new Error(
@@ -148,8 +231,23 @@ export interface LintResult {
   checks: CheckMeta[];
 }
 
+export interface LintOptions {
+  /**
+   * The runner class the package is being validated or judged on. Detection proof (the "exercised" set)
+   * only counts flawed references that can run there, and calibration is checked for it.
+   */
+  runnerClass?: string;
+}
+
+const KNOWN_RUNNERS: ReadonlySet<string> = new Set(RUNNER_CLASSES);
+
+/** Whether a reference is meaningful on (and so judged by) the given runner class. */
+export function runsOn(ref: Reference, runnerClass: string): boolean {
+  return !ref.expected.runners || ref.expected.runners.includes(runnerClass);
+}
+
 /** Static package checks that need no sandbox (PROBLEM_PACKAGE_SPEC §6, rules 1–2 and 6). */
-export async function lintPackage(pkg: ProblemPackage): Promise<LintResult> {
+export async function lintPackage(pkg: ProblemPackage, opts: LintOptions = {}): Promise<LintResult> {
   const errors: string[] = [];
   const warnings: string[] = [];
   const checks: CheckMeta[] = [];
@@ -195,6 +293,9 @@ export async function lintPackage(pkg: ProblemPackage): Promise<LintResult> {
     if (seen.has(meta.id))
       errors.push(`${rel}: duplicate check id ${meta.id} (also in ${seen.get(meta.id)})`);
     seen.set(meta.id, rel);
+    for (const r of meta.runners ?? [])
+      if (!KNOWN_RUNNERS.has(r))
+        errors.push(`${rel}: unknown runner class "${r}" in runners (known: ${RUNNER_CLASSES.join(", ")})`);
     if (meta.runners)
       warnings.push(
         `${meta.id}: only runs on ${meta.runners.join(", ")} (SKIPPED elsewhere); meant for judge self-tests`,
@@ -236,38 +337,65 @@ export async function lintPackage(pkg: ProblemPackage): Promise<LintResult> {
   if (flawed.length < 5)
     warnings.push(`only ${flawed.length} flawed references (spec requires ≥ 5 before publishing)`);
   for (const r of flawed) {
-    if (r.expected.verdict === "ACCEPTED")
-      errors.push(`${r.name}: a flawed reference cannot expect ACCEPTED`);
+    const v = r.expected.verdict;
+    if (v === "ACCEPTED") errors.push(`${r.name}: a flawed reference cannot expect ACCEPTED`);
+    // A judge error proves nothing about the flaw: it is the judge failing, not the check detecting.
+    if (v === "JUDGE_ERROR") errors.push(`${r.name}: a flawed reference cannot expect JUDGE_ERROR`);
+    if (GATE_VERDICTS.has(v)) {
+      if (!r.expected.detail)
+        errors.push(
+          `${r.name}: gate verdict ${v} needs \`detail\` (text the gate's message must contain), ` +
+            `or any ${v} would validate`,
+        );
+      if (r.expected.failing.length > 0)
+        errors.push(`${r.name}: gate verdict ${v} runs no checks, so \`failing\` must be empty`);
+    }
+    for (const runner of r.expected.runners ?? [])
+      if (!KNOWN_RUNNERS.has(runner))
+        errors.push(
+          `${r.name}: unknown runner class "${runner}" in expected.yaml runners (known: ${RUNNER_CLASSES.join(", ")})`,
+        );
     for (const id of r.expected.failing)
       if (!ids.has(id)) errors.push(`${r.name}: expected failing check ${id} does not exist`);
   }
 
   // A blocking security/reliability check that no flawed reference trips has never been shown to detect
-  // anything: it might pass vacuously.
-  const exercised = new Set(flawed.flatMap((r) => r.expected.failing));
+  // anything: it might pass vacuously. Only references that actually run here count as proof.
+  const runnable = flawed.filter((r) =>
+    opts.runnerClass
+      ? runsOn(r, opts.runnerClass)
+      : !r.expected.runners || r.expected.runners.some((x) => KNOWN_RUNNERS.has(x)),
+  );
+  const exercised = new Set(runnable.flatMap((r) => r.expected.failing));
   const unproven = checks.filter(
     (c) => c.blocking && (c.stage === "security" || c.stage === "reliability") && !exercised.has(c.id),
   );
   if (unproven.length > 0) {
     warnings.push(
-      `checks no flawed reference trips (detection unproven): ${unproven.map((c) => c.id).join(", ")}`,
+      `checks no flawed reference trips${opts.runnerClass ? ` on ${opts.runnerClass}` : ""} ` +
+        `(detection unproven): ${unproven.map((c) => c.id).join(", ")}`,
     );
   }
 
   // Performance SLOs are relative to a calibration (JUDGE_SPEC §7.4). Without one the checks skip.
-  const perf = checks.filter((c) => c.stage === "performance");
+  // (validate turns a missing or stale calibration for its runner class into an error.)
+  const perf = checks.filter((c) => c.stage === "performance").map((c) => c.id);
   if (perf.length > 0 && !pkg.calibration)
     warnings.push(`no ${CALIBRATION_FILE}: performance checks skip until \`epiq problem calibrate\` runs`);
   for (const [runnerClass, entries] of Object.entries(pkg.calibration ?? {})) {
-    for (const [id, entry] of Object.entries(entries)) {
+    if (!KNOWN_RUNNERS.has(runnerClass))
+      warnings.push(`${CALIBRATION_FILE}: ${runnerClass} is not a known runner class`);
+    for (const id of Object.keys(entries))
       if (!ids.has(id))
         warnings.push(`${CALIBRATION_FILE}: ${runnerClass}/${id} is not a check in this package`);
-      else if (entry.package_version !== pkg.version)
-        warnings.push(
-          `${CALIBRATION_FILE}: ${runnerClass}/${id} was measured on package ${entry.package_version}, ` +
-            `now ${pkg.version}; recalibrate if the workload or the app under test changed`,
-        );
-    }
+  }
+  const classes = new Set([
+    ...Object.keys(pkg.calibration ?? {}).filter((x) => KNOWN_RUNNERS.has(x)),
+    ...(opts.runnerClass && pkg.calibration ? [opts.runnerClass] : []),
+  ]);
+  for (const runnerClass of classes) {
+    const status = calibrationStatus(perf, pkg.calibration, runnerClass, pkg.version);
+    warnings.push(...status.messages);
   }
   return { errors, warnings, checks };
 }
@@ -282,15 +410,38 @@ export function runtimeImports(source: string): string[] {
   return out;
 }
 
+function copyFiles(fromDir: string, toDir: string, files: readonly string[]): void {
+  for (const rel of files) {
+    const dst = join(toDir, ...rel.split("/"));
+    mkdirSync(dirname(dst), { recursive: true });
+    copyFileSync(join(fromDir, ...rel.split("/")), dst);
+  }
+}
+
+export interface Snapshot {
+  /** Copy of the package: exactly packageFiles(), so it hashes to the same version. */
+  pkgDir: string;
+  /** Copy of the checker SDK as uploaded (no *.test.ts). */
+  sdkDir: string;
+  cleanup: () => void;
+}
+
 /**
- * Copy the package to a temp dir so a long validation run judges one consistent version, even if
- * files are edited meanwhile.
+ * Copy the package and the checker SDK to a temp dir so a run (or a long validation) judges one
+ * consistent version of both, even if files are edited meanwhile. Load the copy with `{ git: false }`.
  */
-export function snapshotPackage(pkgDir: string): { dir: string; cleanup: () => void } {
-  const tmp = mkdtempSync(join(tmpdir(), "epiq-pkg-"));
-  cpSync(resolve(pkgDir), tmp, {
-    recursive: true,
-    filter: (src) => !src.split(sep).some((s) => SKIP_DIRS.has(s)),
-  });
-  return { dir: tmp, cleanup: () => rmSync(tmp, { recursive: true, force: true }) };
+export function snapshot(pkgDir: string, sdkDir: string): Snapshot {
+  const tmp = mkdtempSync(join(tmpdir(), "epiq-snap-"));
+  try {
+    const pkg = join(tmp, "package");
+    const sdk = join(tmp, "sdk");
+    mkdirSync(pkg);
+    mkdirSync(sdk);
+    copyFiles(resolve(pkgDir), pkg, packageFiles(pkgDir));
+    copyFiles(resolve(sdkDir), sdk, sdkFiles(sdkDir));
+    return { pkgDir: pkg, sdkDir: sdk, cleanup: () => rmSync(tmp, { recursive: true, force: true }) };
+  } catch (e) {
+    rmSync(tmp, { recursive: true, force: true });
+    throw e;
+  }
 }

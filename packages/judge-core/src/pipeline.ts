@@ -17,6 +17,7 @@ import {
   type GateResult,
   type ProblemConfig,
   type Report,
+  type ReportProvenance,
   type Runner,
   type Sandbox,
   type ScoredCheck,
@@ -60,6 +61,8 @@ export interface JudgeRequest {
   log?: (line: string) => void;
   /** Dev only: leave sandboxes running after the run. */
   keepSandboxes?: boolean;
+  /** Checker SDK hash and tester image identity, copied into the report (JUDGE_SPEC §10). */
+  provenance?: ReportProvenance;
 }
 
 export interface JudgeOutcome {
@@ -128,6 +131,7 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
         finishedAt: finishedAt.toISOString(),
         totalMs: finishedAt.getTime() - startedAt.getTime(),
       },
+      ...(req.provenance ? { provenance: req.provenance } : {}),
     };
     return { report, debug };
   };
