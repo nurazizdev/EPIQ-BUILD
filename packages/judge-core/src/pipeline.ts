@@ -30,6 +30,7 @@ import {
   isSafeRelativePath,
   type ComposeAnalysis,
 } from "./composeProfile.ts";
+import { tail } from "./excerpt.ts";
 import { checkManifest, type SubmissionManifest } from "./intake.ts";
 import { POSTGRES_SERVICE, buildOverlay } from "./overlay.ts";
 import { computeSlos } from "./slo.ts";
@@ -549,8 +550,4 @@ async function restore(rc: RunCtx, env: { dbPaused: boolean; appDown: boolean })
     await rc.target.exec(rc.compose("start", "app"), { timeoutMs: 60_000 });
     await waitHealthy(rc.tester, rc.req.problem.limits.boot_seconds * 1000);
   }
-}
-
-function tail(text: string, lines: number): string {
-  return text.trimEnd().split("\n").slice(-lines).join("\n");
 }
