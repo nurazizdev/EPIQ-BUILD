@@ -83,7 +83,7 @@ const HARNESS = ["node", "--disable-warning=ExperimentalWarning", "/work/sdk/har
 /** Exec budget per check in a batch: the harness's 120 s phase cap plus slack. */
 const PHASE_BUDGET_MS = 130_000;
 /** The harness stops itself this long before its exec timeout, so it can record and exit cleanly. */
-const HARNESS_GRACE_MS = 10_000;
+const HARNESS_GRACE_MS = 5_000;
 const POSTGRES_IMAGE = "postgres:16-alpine";
 
 /** Files never uploaded from a submission (dev runner; production intake has its own rules). */
