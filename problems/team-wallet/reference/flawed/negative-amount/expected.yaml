@@ -1,0 +1,5 @@
+verdict: SECURITY_BREACH
+failing: [S.logic.negative-transfer, F3.transfers.rules]
+note: >
+  The amount pattern accepts a minus sign and only the upper bound is checked. A transfer of "-50.00"
+  from an empty wallet pulls 50.00 out of the destination wallet (CWE-840).

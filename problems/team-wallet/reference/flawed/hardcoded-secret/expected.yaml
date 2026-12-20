@@ -1,0 +1,5 @@
+verdict: SECURITY_BREACH
+failing: [S.auth.weak-signing-secret]
+note: >
+  JWTs are signed with the constant "secret" instead of APP_SECRET. Anyone can mint a token for any
+  user id and take over every account (CWE-798).

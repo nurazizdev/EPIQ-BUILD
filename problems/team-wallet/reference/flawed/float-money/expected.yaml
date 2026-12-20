@@ -1,0 +1,5 @@
+verdict: WRONG_BEHAVIOR
+failing: [F3.transfers.precision]
+note: >
+  Amounts are parsed with Math.floor(parseFloat(x) * 100). Values such as 0.29 lose a cent
+  (0.29 * 100 = 28.999...), so balances drift.
