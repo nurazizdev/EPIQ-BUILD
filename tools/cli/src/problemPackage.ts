@@ -201,11 +201,14 @@ export function materialize(ref: Reference): { dir: string; cleanup: () => void 
   cpSync(ref.dir, tmp, { recursive: true, filter: (src) => !src.split(sep).some((s) => SKIP_DIRS.has(s)) });
   // Outside a repository `git apply` works like patch(1) relative to cwd and refuses paths that leave it
   // (`..`, absolute) or go through a symlink. GIT_CEILING_DIRECTORIES stops it from discovering an
-  // enclosing repository, where paths would resolve against that repository's root instead.
+  // enclosing repository, where paths would resolve against that repository's root (and paths outside
+  // cwd would be skipped silently) instead.
+  // core.autocrlf=false: with Git for Windows' system default (true) every patched file would be
+  // rewritten with CRLF line endings, so the judged code would differ from the package's bytes.
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(tmp) };
   delete env["GIT_DIR"];
   delete env["GIT_WORK_TREE"];
-  const r = spawnSync("git", ["apply", "--whitespace=nowarn", ref.patch], {
+  const r = spawnSync("git", ["-c", "core.autocrlf=false", "apply", "--whitespace=nowarn", ref.patch], {
     cwd: tmp,
     encoding: "utf8",
     env,
