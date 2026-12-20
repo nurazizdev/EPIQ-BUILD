@@ -2,7 +2,7 @@
  * judge() end to end against a scripted fake runner: gates, control actions, restore and cleanup.
  * No Docker; every sandbox command is matched by its argv and answered from a script.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ProblemConfig,
   type CheckMeta,
@@ -28,6 +28,7 @@ class FakeBox implements Sandbox {
   script: Script;
   failUpload?: (remoteDir: string) => boolean;
   failDestroy = false;
+  lastOpts?: ExecOptions;
 
   constructor(id: string, script: Script) {
     this.id = id;
@@ -36,6 +37,7 @@ class FakeBox implements Sandbox {
 
   async exec(cmd: readonly string[], opts: ExecOptions = {}): Promise<ExecResult> {
     this.calls.push([...cmd]);
+    this.lastOpts = opts;
     const r = await this.script(cmd, opts);
     return { exitCode: 0, stdout: "", stderr: "", timedOut: false, durationMs: 1, ...r };
   }
@@ -370,5 +372,109 @@ describe("restore", () => {
     const o = await h.run();
     expect(o.report.verdict).toBe("JUDGE_ERROR");
     expect(o.report.verdictDetail.join(" ")).toMatch(/could not restart/);
+  });
+});
+
+describe("the judge's database", () => {
+  it("creates the app's unprivileged role after postgres is healthy and before the app starts", async () => {
+    const h = setup();
+    expect((await h.run()).report.verdict).toBe("ACCEPTED");
+    const calls = h.composeCalls();
+    const dbUp = calls.findIndex(isDbUp);
+    const role = calls.findIndex((a) => isExecDb(a, "psql"));
+    const appUp = calls.findIndex(isAppUp);
+    expect(dbUp).toBeGreaterThanOrEqual(0);
+    expect(role).toBeGreaterThan(dbUp);
+    expect(appUp).toBeGreaterThan(role);
+    expect(calls[role]?.join(" ")).toMatch(/-U postgres .*CREATE ROLE epiq LOGIN .*NOSUPERUSER/);
+  });
+
+  it("a role that cannot be created is a judge error", async () => {
+    const h = setup({ target: (_cmd, a) => (a && isExecDb(a, "psql") ? fail("psql: error") : undefined) });
+    const o = await h.run();
+    expect(o.report.verdict).toBe("JUDGE_ERROR");
+    expect(h.composeCalls().some(isAppUp)).toBe(false);
+  });
+
+  it("dumps as the superuser, bounded inside the container, with a large capture limit", async () => {
+    let maxOutput: number | undefined;
+    const h = setup({
+      metas: [DUMP],
+      target: (cmd, a) => {
+        if (a && isExecDb(a, "pg_dump")) {
+          maxOutput = h.target.lastOpts?.maxOutput;
+          return ok("COPY public.users ...\n");
+        }
+        return undefined;
+      },
+    });
+    expect((await h.run()).report.verdict).toBe("ACCEPTED");
+    const dump = h.composeCalls().find((a) => isExecDb(a, "pg_dump")) ?? [];
+    expect(dump.join(" ")).toMatch(/timeout -s KILL \d+ pg_dump -U postgres .*--lock-wait-timeout=\d+ epiq$/);
+    expect(maxOutput).toBeGreaterThanOrEqual(64 * 1024 * 1024);
+    expect(h.tester.files.get(`/work/state/${DUMP.id}/db_dump.sql`)).toBe("COPY public.users ...\n");
+  });
+
+  const dumpReplies: [string, Reply][] = [
+    ["oversized", { exitCode: 0, stdout: "x", truncated: true }],
+    [
+      "blocked by a lock",
+      fail("pg_dump: error: query failed: ERROR:  canceling statement due to lock timeout"),
+    ],
+    ["killed by its in-container timeout", { exitCode: 137 }],
+  ];
+  for (const [what, reply] of dumpReplies) {
+    it(`a dump that is ${what} is INCONCLUSIVE, never a judge error`, async () => {
+      const h = setup({
+        metas: [DUMP],
+        target: (_cmd, a) => (a && isExecDb(a, "pg_dump") ? reply : undefined),
+      });
+      const o = await h.run();
+      const c = outcomeOf(o, DUMP.id);
+      expect(c?.outcome).toBe("INCONCLUSIVE");
+      expect(c?.message).toMatch(/^database could not be inspected: /);
+      expect(o.report.verdict).toBe("WRONG_BEHAVIOR");
+    });
+  }
+
+  it("a failed dump on a target that no longer responds is a judge error", async () => {
+    let dumped = false;
+    const h = setup({
+      metas: [DUMP],
+      target: (cmd, a) => {
+        if (a && isExecDb(a, "pg_dump")) {
+          dumped = true;
+          return fail("Cannot connect to the Docker daemon");
+        }
+        if (dumped && cmd[0] === "true") return fail("Cannot connect to the Docker daemon");
+        return undefined;
+      },
+    });
+    const o = await h.run();
+    expect(outcomeOf(o, DUMP.id)?.outcome).toBe("ERROR");
+    expect(o.report.verdict).toBe("JUDGE_ERROR");
+  });
+
+  it("postgres start-up does not count against the app's boot budget", async () => {
+    let skew = 0;
+    const realNow = Date.now.bind(Date);
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+    try {
+      const h = setup({
+        bootSeconds: 90,
+        target: (_cmd, a) => {
+          if (a && isDbUp(a)) skew += 60_000; // initdb + healthcheck took a minute
+          return undefined;
+        },
+      });
+      const o = await h.run();
+      expect(o.report.verdict).toBe("ACCEPTED");
+      const probe = h.tester.calls.find((c) => c[3] === "health") ?? [];
+      expect(Number(arg(probe, "--timeout"))).toBeGreaterThanOrEqual(89);
+      const boot = o.report.gates.find((g) => g.gate === "boot");
+      expect(boot?.durationMs).toBeLessThan(60_000);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

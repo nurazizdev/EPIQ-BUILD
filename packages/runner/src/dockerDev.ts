@@ -263,6 +263,7 @@ class DockerSandbox implements Sandbox {
     return this.runner.dockerRun(["exec", ...interactive, this.id, ...cmd], {
       ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
       ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+      ...(opts.maxOutput !== undefined ? { maxOutput: opts.maxOutput } : {}),
     });
   }
 

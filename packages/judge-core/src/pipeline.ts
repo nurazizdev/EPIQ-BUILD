@@ -32,7 +32,15 @@ import {
 } from "./composeProfile.ts";
 import { tail } from "./excerpt.ts";
 import { checkManifest, type SubmissionManifest } from "./intake.ts";
-import { POSTGRES_SERVICE, buildOverlay } from "./overlay.ts";
+import {
+  APP_DATABASE,
+  POSTGRES_IMAGE,
+  POSTGRES_SERVICE,
+  POSTGRES_SUPERUSER,
+  appRoleCommand,
+  buildOverlay,
+  dumpCommand,
+} from "./overlay.ts";
 import { computeSlos } from "./slo.ts";
 import { computeVerdict } from "./verdict.ts";
 import { JUDGE_VERSION } from "./version.ts";
@@ -85,7 +93,9 @@ const STAGE_ORDER: readonly CheckStage[] = [
 ];
 const HARNESS = ["node", "--disable-warning=ExperimentalWarning", "/work/sdk/harness.ts"];
 const PHASE_BUDGET_MS = 130_000;
-const POSTGRES_IMAGE = "postgres:16-alpine";
+/** dump_db: honest apps stay far below this even after fuzzing and the load test (JUDGE_SPEC §5.4). */
+const DUMP_MAX_BYTES = 64 * 1024 * 1024;
+const DUMP_SECONDS = 90;
 
 /** Files never uploaded from a submission (dev runner; production intake has its own rules). */
 export function defaultSubmissionIgnore(rel: string): boolean {
@@ -213,13 +223,20 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     log("network locked (egress probe blocked)");
 
     // ---- 5. Boot --------------------------------------------------------------------------------------
-    since = Date.now();
-    if (req.problem.services.includes("postgres")) {
+    if (overlay.db) {
       const db = await tgt.exec(compose("up", "-d", "--wait", "--pull", "never", POSTGRES_SERVICE), {
         timeoutMs: 120_000,
       });
       if (db.exitCode !== 0) throw new JudgeError(`backing database did not start: ${tail(db.stderr, 10)}`);
+      // The app's own unprivileged role, created before the app can connect.
+      const role = await tgt.exec(compose("exec", "-T", POSTGRES_SERVICE, ...appRoleCommand(overlay.db)), {
+        timeoutMs: 60_000,
+      });
+      if (role.exitCode !== 0)
+        throw new JudgeError(`could not create the app's database role: ${tail(role.stderr, 10)}`);
     }
+    // The boot budget starts now: the judge's own database start-up is not the contestant's time.
+    since = Date.now();
     const bootMs = req.problem.limits.boot_seconds * 1000;
     const up = await tgt.exec(compose("up", "-d", "--no-build", "--pull", "never"), { timeoutMs: bootMs });
     const healthy =
@@ -581,13 +598,35 @@ async function control(
       return null;
     }
     case "dump_db": {
-      const r = await exec(
-        ["exec", "-T", POSTGRES_SERVICE, "pg_dump", "-U", "epiq", "--data-only", "epiq"],
-        120_000,
-      );
-      if (r.exitCode !== 0) return judgeFail("dump_db failed", r);
-      // A cut-off dump could hide exactly the rows a white-box check looks for: never judge on it.
-      if (r.truncated) return errorResult(m.id, "dump_db output exceeded the capture limit");
+      const dump = [
+        "exec",
+        "-T",
+        POSTGRES_SERVICE,
+        ...dumpCommand({ superuser: POSTGRES_SUPERUSER, database: APP_DATABASE }, DUMP_SECONDS),
+      ];
+      const r = await rc.target.exec(rc.compose(...dump), {
+        timeoutMs: (DUMP_SECONDS + 30) * 1000,
+        maxOutput: DUMP_MAX_BYTES,
+      });
+      // A dump that fails, is blocked or is cut off says nothing either way: never judge on it. The app
+      // controls everything that can cause that (its locks, its data volume, the load it puts on the
+      // database), so it is INCONCLUSIVE, not a judge error: unless the judge cannot even reach the target.
+      if (r.exitCode !== 0 || r.truncated) {
+        const alive = await rc.target.exec(["true"], { timeoutMs: 30_000 });
+        if (alive.exitCode !== 0) return judgeFail("dump_db failed and the target does not respond", r);
+        const why = r.truncated
+          ? `the data is larger than ${DUMP_MAX_BYTES / 1024 / 1024} MiB`
+          : r.exitCode === 137 || r.timedOut
+            ? `pg_dump did not finish within ${DUMP_SECONDS}s`
+            : `pg_dump failed (locked or refused): ${tail(r.stderr, 3, 1024)}`;
+        return {
+          id: m.id,
+          outcome: "INCONCLUSIVE",
+          positiveControl: "FAIL",
+          message: `database could not be inspected: ${why}`,
+          durationMs: 0,
+        };
+      }
       await rc.tester.writeFile(`/work/state/${m.id}/db_dump.sql`, r.stdout);
       return null;
     }
