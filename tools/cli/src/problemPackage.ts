@@ -127,6 +127,12 @@ export function materialize(ref: Reference): { dir: string; cleanup: () => void 
   const tmp = mkdtempSync(join(tmpdir(), "epiq-ref-"));
   cpSync(ref.dir, tmp, { recursive: true, filter: (src) => !src.split(sep).some((s) => SKIP_DIRS.has(s)) });
   const r = spawnSync("git", ["apply", "--whitespace=nowarn", ref.patch], { cwd: tmp, encoding: "utf8" });
+  if (r.error) {
+    rmSync(tmp, { recursive: true, force: true });
+    throw new Error(
+      `${ref.name}: could not run git to apply flaw.patch (is git on PATH?): ${r.error.message}`,
+    );
+  }
   if (r.status !== 0) {
     rmSync(tmp, { recursive: true, force: true });
     throw new Error(

@@ -1,0 +1,14 @@
+# Written by `epiq problem calibrate` (JUDGE_SPEC §7.4): reference p95 per runner class.
+docker-insecure-dev:
+  P.load.mixed:
+    p95_ms: 13.4
+    runs: 5
+    samples:
+      - 12.1
+      - 12.8
+      - 14.3
+      - 13.4
+      - 14.7
+    reference: correct/ts
+    package_version: eb746680009e
+    measured_at: 2026-12-20

@@ -1,13 +1,16 @@
-// Stage 5a (JUDGE_SPEC §5, §7.4): a short k6 load test on a realistic request mix (mixed.k6.js). p95 and
-// error rate are judged against the SLO the judge derives from the correct reference on the same runner
-// class. Without a calibration for this runner class there is no SLO: the check measures, reports and skips.
+// Stage 5a (JUDGE_SPEC §5, §7.4): a short k6 load test on a realistic request mix (mixed.k6.js), at a fixed
+// arrival rate (open model). p95 and error rate are judged against the SLO the judge derives from the correct
+// reference on the same runner class. Requests k6 had to drop because the app couldn't keep up count as
+// failed. Without a calibration for this runner class there is no SLO: the check measures, reports and skips.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { CheckModule } from "../../../../packages/checker-sdk/src/index.ts";
 
 const SCRIPT = fileURLToPath(new URL("./mixed.k6.js", import.meta.url));
-const MIN_REQUESTS = 200;
+/** Arrivals per second, about 30% of what the correct references sustain on docker-insecure-dev. */
+const RATE = 100;
+const DURATION_S = 20;
 
 function runK6(args: string[], env: Record<string, string>, timeoutMs: number) {
   return new Promise<{ code: number | null; stderr: string }>((resolve) => {
@@ -30,9 +33,12 @@ function runK6(args: string[], env: Record<string, string>, timeoutMs: number) {
 
 // Sub-metrics restricted to the load scenario (mixed.k6.js declares thresholds on them so k6 computes
 // them): setup() requests (registrations with password hashing) are not part of the measured load.
-const DURATION = "http_req_duration{scenario:default}";
-const FAILED = "http_req_failed{scenario:default}";
-const REQS = "http_reqs{scenario:default}";
+// p95 over non-login requests (see mixed.k6.js: hash cost is a security choice). Logins are reported apart.
+const DURATION = "http_req_duration{scenario:load,kind:api}";
+const LOGIN_DURATION = "http_req_duration{scenario:load,kind:auth}";
+const FAILED = "http_req_failed{scenario:load}";
+const REQS = "http_reqs{scenario:load}";
+const DROPPED = "dropped_iterations"; // absent when nothing was dropped
 type K6Values = { "p(95)"?: number; med?: number; count?: number; rate?: number };
 interface K6Summary {
   metrics: Record<string, { values?: K6Values } | undefined>;
@@ -43,9 +49,9 @@ export default {
     id: "P.load.mixed",
     stage: "performance",
     group: "load",
-    title: "Under 20 concurrent users, p95 latency and error rate stay within the SLO",
+    title: "At 100 requests per second, p95 latency and error rate stay within the SLO",
     publicMessage:
-      "Under concurrent load your app was too slow or returned errors (p95 latency or error rate over the SLO).",
+      "At 100 requests per second your app was too slow, returned errors or couldn't keep up (p95 latency or error rate over the SLO).",
     blocking: true,
   },
   phases: {
@@ -59,8 +65,8 @@ export default {
           BASE_URL: ctx.baseUrl,
           EXTRA_HEADERS: JSON.stringify(ctx.headers),
           RUN_TAG: tag,
-          VUS: "20",
-          DURATION: "20s",
+          RATE: String(RATE),
+          DURATION: `${DURATION_S}s`,
         },
         120_000,
       );
@@ -81,17 +87,27 @@ export default {
       const reqs = v(REQS);
       if (!duration || !failed || !reqs)
         return ctx.judgeError("k6 summary lacks the scenario sub-metrics (package bug)");
+      const requests = reqs.count ?? 0;
+      const dropped = v(DROPPED)?.count ?? 0;
+      const failedRequests = (failed.rate ?? 0) * requests;
       const metrics = {
         p95Ms: Math.round((duration["p(95)"] ?? 0) * 10) / 10,
         medianMs: Math.round((duration.med ?? 0) * 10) / 10,
-        errorRate: Math.round((failed.rate ?? 0) * 10_000) / 10_000,
-        requests: reqs.count ?? 0,
+        loginP95Ms: Math.round((v(LOGIN_DURATION)?.["p(95)"] ?? 0) * 10) / 10,
+        // A request the app never got to (dropped arrival) is as failed as a 5xx.
+        errorRate:
+          requests + dropped > 0
+            ? Math.round(((failedRequests + dropped) / (requests + dropped)) * 10_000) / 10_000
+            : 1,
+        requests,
+        dropped,
         rps: Math.round((reqs.rate ?? 0) * 10) / 10,
       };
-      const seen = `p95 ${metrics.p95Ms} ms, error rate ${(metrics.errorRate * 100).toFixed(2)}%, ${metrics.requests} requests (${metrics.rps}/s)`;
-      if (metrics.requests < MIN_REQUESTS) {
-        return { ...ctx.fail(`only ${metrics.requests} requests completed in 20 s (${seen})`), metrics };
-      }
+      const seen =
+        `p95 ${metrics.p95Ms} ms (logins apart: ${metrics.loginP95Ms} ms), error rate ` +
+        `${(metrics.errorRate * 100).toFixed(2)}%, ${requests} requests` +
+        (dropped > 0 ? `, ${dropped} more dropped because the app couldn't keep up` : "");
+      if (requests === 0) return { ...ctx.fail(`no request completed (${seen})`), metrics };
       const slo = ctx.slo;
       if (!slo)
         return { ...ctx.skip(`no performance calibration for this runner class; measured ${seen}`), metrics };

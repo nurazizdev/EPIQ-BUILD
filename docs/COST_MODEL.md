@@ -62,7 +62,18 @@ Team Wallet, FULL mode, 23 checks. Source: 117 successful runs saved under `.epi
 | All checks (functional, security, reliability) | 20.1 s | 23.4 s | 30.0 s |
 | **Total wall time**, including sandbox creation, upload and network lock | **44.5 s** | **51.0 s** | **70.8 s** |
 
-**E2B projection (not yet measured).** Assume both sandboxes live about 2.5 minutes. That allows for cold sandbox starts and pulls through the build allowlist instead of a local mirror. Two sandboxes at 2 vCPU / 4 GiB then cost **about $0.014 per run**. The §2 table assumes ~$0.067 because it includes DAST, load tests and static analysis, which Phase 1 doesn't run yet. The E2B spike (`spikes/e2b`) measures the real cold-start and build times; this section gets replaced with measured E2B numbers once it runs.
+**With stages 3a and 5a (25 checks), 2026-12-19, late.** Contract fuzzing is time-boxed at 30 s, and the k6 load test runs 20 s at 100 requests/s plus setup. Measured on the same machine, one run at a time, correct references:
+
+| Part | Typical |
+|---|---|
+| `C.contract.openapi` | 31 s |
+| `P.load.mixed` | 23 s (flawed apps that can't keep up: 34 s) |
+| All checks | 71–83 s |
+| **Total wall time** | **94–128 s** (flawed references 92–153 s) |
+
+At one run at a time, a 21-reference package takes about 40 minutes per validation round. A 10× validation is about 7 hours, an argument for parallel E2B sandboxes in Phase 2.
+
+**E2B projection (not yet measured).** Assume both sandboxes live about 2.5 minutes **for the 23-check judge, or about 3.5 minutes with stages 3a and 5a (≈ $0.02 per run)**. That allows for cold sandbox starts and pulls through the build allowlist instead of a local mirror. Two sandboxes at 2 vCPU / 4 GiB then cost **about $0.014 per run**. The §2 table assumes ~$0.067 because it includes DAST, load tests and static analysis, which Phase 1 doesn't run yet. The E2B spike (`spikes/e2b`) measures the real cold-start and build times; this section gets replaced with measured E2B numbers once it runs.
 
 ## 3. LLM review (Phase 3)
 

@@ -1,10 +1,19 @@
 // k6 workload for P.load.mixed (run by load.check.ts inside the tester; not a Node module).
-// 20 virtual users, each with its own user and two funded wallets, so requests never contend on the same
-// rows across users and business errors (422 insufficient funds) cannot occur in a correct app:
+//
+// Open model: requests ARRIVE at a fixed rate (RATE/s) whether or not earlier ones finished, like real
+// users. An app that can't keep up builds a queue and its latency shows it. (A closed model, N users each
+// waiting for their previous answer, caps the queue at N and hid a 6x throughput collapse: measured.)
+//
+// 20 users, each with two funded wallets, so a correct app never gets business errors (422 insufficient
+// funds). The mix:
 //   50% GET /wallets/{id}      balance
-//   25% POST /transfers         0.01 back and forth between the user's two wallets
+//   25% POST /transfers         0.01 between the user's two wallets
 //   15% GET  .../transactions   one history page
 //   10% POST /auth/login        real logins: password hashing is part of the load
+//
+// Requests are tagged kind:api or kind:auth. The SLO's p95 is over kind:api only: how slow a login is
+// depends on the password-hash cost, a security choice we don't want to penalise. Logins still have to
+// happen without slowing everything else down (a hash on the event loop does, and fails the p95).
 import http from "k6/http";
 
 const BASE = __ENV.BASE_URL;
@@ -13,20 +22,34 @@ const USERS = Number(__ENV.USERS || 20);
 const RUN = __ENV.RUN_TAG || "run";
 
 export const options = {
-  vus: Number(__ENV.VUS || 20),
-  duration: __ENV.DURATION || "20s",
+  scenarios: {
+    load: {
+      executor: "constant-arrival-rate",
+      rate: Number(__ENV.RATE || 100),
+      timeUnit: "1s",
+      duration: __ENV.DURATION || "20s",
+      preAllocatedVUs: 50,
+      // A slow app needs more requests in flight. Past this, k6 drops arrivals (counted by load.check.ts).
+      maxVUs: 300,
+      gracefulStop: "5s",
+    },
+  },
   // Judged in load.check.ts against the SLO the judge provides; k6 itself never fails the run.
   summaryTrendStats: ["avg", "med", "p(95)", "p(99)", "max"],
   // Always-true thresholds: they only make k6 compute these scenario-only sub-metrics (no setup traffic).
   thresholds: {
-    "http_req_duration{scenario:default}": ["max>=0"],
-    "http_req_failed{scenario:default}": ["rate>=0"],
-    "http_reqs{scenario:default}": ["count>=0"],
+    "http_req_duration{scenario:load}": ["max>=0"],
+    "http_req_duration{scenario:load,kind:api}": ["max>=0"],
+    "http_req_duration{scenario:load,kind:auth}": ["max>=0"],
+    "http_req_failed{scenario:load}": ["rate>=0"],
+    "http_reqs{scenario:load}": ["count>=0"],
   },
   setupTimeout: "60s",
 };
 
-const json = (token, extra = {}) => ({
+const json = (token, extra = {}, kind = "api") => ({
+  timeout: "10s",
+  tags: { kind },
   headers: {
     ...EXTRA,
     "content-type": "application/json",
@@ -87,7 +110,11 @@ export default function (data) {
   } else if (r < 0.9) {
     http.get(`${BASE}/wallets/${u.a}/transactions?limit=20`, json(u.token));
   } else {
-    http.post(`${BASE}/auth/login`, JSON.stringify({ username: u.username, password: u.password }), json());
+    http.post(
+      `${BASE}/auth/login`,
+      JSON.stringify({ username: u.username, password: u.password }),
+      json(undefined, {}, "auth"),
+    );
   }
 }
 

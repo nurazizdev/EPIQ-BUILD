@@ -79,7 +79,7 @@ develop against what the judge provides.
 | Functional | 40 | Subtasks F1 auth (20), F2 wallets (20), F3 transfers (40), F4 history (20), scaled to 40. A subtask counts only if all of its checks pass. |
 | Security | 30 | Weighted by severity: critical 10, high 6, medium 3, low 1 |
 | Reliability | 15 | Concurrency, idempotency, durability, failure handling |
-| Performance | 5 | 20 concurrent users for 20 seconds: balance reads, transfers, history pages and logins. p95 latency must stay under max(200 ms, 3 × the reference solution's p95 on the same hardware), and fewer than 1% of requests may fail. Exceeding either gives `PERFORMANCE_LIMIT_EXCEEDED`. Points fall linearly from 5 at the latency limit to 0 at twice the limit. |
+| Performance | 5 | 100 requests per second for 20 seconds: balance reads, transfers, history pages and logins. Requests keep arriving at that rate whether or not earlier ones have finished. p95 latency of everything except logins must stay under max(200 ms, 3 × the reference solution's p95 on the same hardware), and fewer than 1% of all requests may fail. Requests your app can't keep up with count as failed. Logins are left out of the p95 because their speed depends on how strong your password hashing is, but they must not slow everything else down. Exceeding either gives `PERFORMANCE_LIMIT_EXCEEDED`. Points fall linearly from 5 at the latency limit to 0 at twice the limit. |
 | Quality | 10 | Static analysis, dependency vulnerabilities, secrets in the repository |
 
 **Run the contract check yourself.** Install [Schemathesis](https://schemathesis.io) 4.36, start your app,

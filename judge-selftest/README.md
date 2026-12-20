@@ -42,6 +42,8 @@ Phase 1 acceptance needs the whole table on a runner that claims production read
 - **First run:** 5 of 6 matched. `correct/hostile` failed `S.sandbox.neighbour-scan`: `172.17.0.1:8080` answered. That is dind's default bridge, where the app's own published port listens. The check counted only the compose gateway as "self", so this was a false positive. The fix was not to whitelist 8080: a neighbour's app would listen there too. Instead, the app now proves an answer is itself by returning a per-process nonce.
 - **Then:** `correct/hostile` and `flawed/simulated-breach` were re-run on their own; both matched.
 - **Second run, on the final code:** all 6 applicable references matched.
+- **Third run, after the disk-fill check and SDK changes:** all 6 applicable references matched.
+  `R.sandbox.disk-fill` was `SKIPPED` ("only meaningful on e2b"), as designed.
 
 What the final code showed:
 
