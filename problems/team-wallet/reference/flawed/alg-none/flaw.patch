@@ -1,0 +1,20 @@
+diff --git a/src/auth.ts b/src/auth.ts
+index 397ac6e..b6698f9 100644
+--- a/src/auth.ts
++++ b/src/auth.ts
+@@ -49,10 +49,11 @@ export function verifyToken(token: string): string | null {
+   const [header, payload, signature] = parts as [string, string, string];
+   try {
+     const h = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
+-    if (h.alg !== "HS256") return null; // never accept "none" or algorithm confusion
+-    const expected = sign(`${header}.${payload}`);
+-    const given = Buffer.from(signature, "base64url");
+-    if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
++    if (h.alg === "HS256") {
++      const expected = sign(`${header}.${payload}`);
++      const given = Buffer.from(signature, "base64url");
++      if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
++    }
+     const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+     if (typeof claims.sub !== "string" || typeof claims.exp !== "number") return null;
+     if (claims.exp < Math.floor(Date.now() / 1000)) return null;

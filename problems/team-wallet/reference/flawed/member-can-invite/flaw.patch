@@ -1,0 +1,13 @@
+diff --git a/src/wallets.ts b/src/wallets.ts
+index 09de9dd..76c1f00 100644
+--- a/src/wallets.ts
++++ b/src/wallets.ts
+@@ -71,7 +71,7 @@ export function walletRoutes(app: FastifyInstance): void {
+   app.post<{ Params: { id: string } }>("/wallets/:id/members", async (req, reply) => {
+     const userId = requireUser(req);
+     const walletId = req.params.id;
+-    await requireRole(pool, walletId, userId, ["owner"]);
++    await requireRole(pool, walletId, userId, ["owner", "member"]);
+     const { username, role } = body(req);
+     if (role !== "member" && role !== "viewer") throw badRequest("role must be member or viewer");
+     if (typeof username !== "string") throw badRequest("username required");

@@ -1,0 +1,12 @@
+diff --git a/src/history.ts b/src/history.ts
+index b654a7a..a9be2fa 100644
+--- a/src/history.ts
++++ b/src/history.ts
+@@ -9,7 +9,6 @@ export function historyRoutes(app: FastifyInstance): void {
+     "/wallets/:id/transactions",
+     async (req) => {
+       const userId = requireUser(req);
+-      await requireRole(pool, req.params.id, userId, ["owner", "member", "viewer"]);
+ 
+       const limit = req.query.limit === undefined ? 20 : Number(req.query.limit);
+       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw badRequest("limit must be an integer 1-100");

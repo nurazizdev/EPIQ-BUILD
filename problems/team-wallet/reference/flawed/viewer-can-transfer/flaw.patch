@@ -1,0 +1,13 @@
+diff --git a/src/transfers.ts b/src/transfers.ts
+index 15a1a27..005d40b 100644
+--- a/src/transfers.ts
++++ b/src/transfers.ts
+@@ -84,7 +84,7 @@ export function transferRoutes(app: FastifyInstance): void {
+       if (from === to) throw badRequest("cannot transfer to the same wallet");
+       if (amount === null) throw badRequest("amount must be a positive decimal string with at most 2 decimals");
+ 
+-      await requireRole(db, from, userId, ["owner", "member"]);
++      await requireRole(db, from, userId, ["owner", "member", "viewer"]);
+ 
+       // Lock both wallets in a fixed order so concurrent transfers cannot deadlock or double-spend.
+       const locked = await db.query("SELECT id, balance_cents FROM wallets WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE", [

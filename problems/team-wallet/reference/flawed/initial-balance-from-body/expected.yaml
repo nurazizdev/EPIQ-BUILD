@@ -1,0 +1,4 @@
+verdict: SECURITY_BREACH
+failing: [S.mass-assignment.wallet-create]
+note: >
+  POST /wallets accepts a `balance` field, so anyone can create money out of thin air (CWE-915).

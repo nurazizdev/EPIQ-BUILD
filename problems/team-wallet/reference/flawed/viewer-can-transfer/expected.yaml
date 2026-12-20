@@ -1,0 +1,4 @@
+verdict: SECURITY_BREACH
+failing: [S.authz.viewer-cannot-move-money]
+note: >
+  Transfers accept any role in the source wallet, including read-only viewers (CWE-285).

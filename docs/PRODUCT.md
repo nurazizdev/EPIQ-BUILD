@@ -55,7 +55,20 @@ flowchart LR
 
 - **Verdicts in familiar CP style**, re-imagined for apps: `ACCEPTED`, `SECURITY_BREACH (CWE-639)`, `RELIABILITY_FAILURE`, `WRONG_BEHAVIOR`, `PERFORMANCE_LIMIT_EXCEEDED`, `REGRESSION`… (full list in [JUDGE_SPEC.md](JUDGE_SPEC.md)).
 - **A report a junior developer can learn from:** for each failure, what an attacker did, why it worked (CWE and OWASP ASVS references) and how to fix that class of bug. Full details appear after the contest.
-- **Live judging progress**, stage by stage (build → boot → functional → security → reliability). This is the RoboContest "judging…" moment, made more dramatic.
+- **Live judging progress**, stage by stage (build → boot → functional → security → reliability). Calm and clear: the user always knows what is being checked and why.
+
+## 6a. Product feel (founder direction, 2026-12-19)
+
+EPIQ BUILD is **not a RoboContest clone**. RoboContest proves the founder can build a contest community. The product itself should look and feel like a polished, modern startup product: professional, calm and simple.
+
+- **Reference products:** Linear, Vercel, Stripe, Raycast. That means generous whitespace, strong typography, one accent colour, light and dark themes, and fast pages. No dense portal-style tables on the main surfaces.
+- **First verdict in under 5 minutes.** Sign in with GitHub → pick a problem → connect a repository (or `epiq submit`) → watch the judge → read the verdict. One primary action per screen, sensible defaults and no setup forms.
+- **The verdict page is the product.** It shows one clear headline (`Accepted`, or `Security breach: another user could read your wallet`), then a few cards (functional, security, reliability, performance, quality), with details on demand. CP-style codes stay as small labels for those who know them. Every failure is explained in plain language.
+- **Profile-first, gamification second.**
+  - **Profile:** the rating and per-dimension skill profile are presented as a professional, shareable credential, valuable to the user and to recruiters.
+  - **Gamification:** streaks, coins and badges are optional and understated, never cluttering the main flow.
+- **The landing page sells the outcome, not the format.** "Prove you can ship software that survives production", with separate paths for builders and for companies.
+- **Plain, professional language.** English first, with uz/ru localisation. No contest jargon on public pages.
 
 ## 7. Formats and features by phase
 
@@ -68,7 +81,7 @@ flowchart LR
 | Local CLI with public tests | 1–2 |
 | **Marathon: Build → Break → Fix** (contestants hack each other's apps) | 3 |
 | Editorials with anonymised mistake statistics ("61% failed the IDOR test") | 3 |
-| Streaks, coins, badges (*Unbroken*, *Breaker*), carried over from RoboContest mechanics | 3 |
+| Light gamification (streaks, badges such as *Unbroken* and *Breaker*), optional and understated (§6a) | 3 |
 | Advisory AI code review (quality points) | 3 |
 | Organisations, private assessments, verified track with walkthroughs, recruiter search | 4 |
 

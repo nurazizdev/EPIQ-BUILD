@@ -1,0 +1,4 @@
+verdict: RELIABILITY_FAILURE
+failing: [R.input.malformed]
+note: >
+  Request bodies are assumed to be JSON objects. A body of `null` crashes the handler (destructuring null) and returns 500.

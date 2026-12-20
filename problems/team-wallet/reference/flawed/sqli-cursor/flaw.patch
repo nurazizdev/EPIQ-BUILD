@@ -1,0 +1,22 @@
+diff --git a/src/history.ts b/src/history.ts
+index b654a7a..6c189ca 100644
+--- a/src/history.ts
++++ b/src/history.ts
+@@ -14,14 +14,13 @@ export function historyRoutes(app: FastifyInstance): void {
+       const limit = req.query.limit === undefined ? 20 : Number(req.query.limit);
+       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw badRequest("limit must be an integer 1-100");
+       const cursor = req.query.cursor;
+-      if (cursor !== undefined && !/^\d{1,18}$/.test(cursor)) throw badRequest("invalid cursor");
+ 
+       const rows = (
+         await pool.query(
+           `SELECT seq, id, type, amount_cents, counterparty_wallet_id, created_at FROM transactions
+-           WHERE wallet_id = $1 AND ($2::bigint IS NULL OR seq < $2::bigint)
+-           ORDER BY seq DESC LIMIT $3`,
+-          [req.params.id, cursor ?? null, limit + 1],
++           WHERE wallet_id = $1 ${cursor ? `AND seq < ${cursor}` : ""}
++           ORDER BY seq DESC LIMIT ${limit + 1}`,
++          [req.params.id],
+         )
+       ).rows;
+ 

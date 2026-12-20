@@ -1,0 +1,20 @@
+diff --git a/src/transfers.ts b/src/transfers.ts
+index 15a1a27..4d9e4da 100644
+--- a/src/transfers.ts
++++ b/src/transfers.ts
+@@ -21,14 +21,7 @@ async function idempotent(req: FastifyRequest, reply: FastifyReply, op: (db: Db,
+   if (typeof key !== "string" || key.length < 1 || key.length > 128) throw badRequest("Idempotency-Key header required");
+ 
+   const outcome = await tx(async (db) => {
+-    const claimed = await db.query(
+-      "INSERT INTO idempotency_keys (user_id, key, status, response) VALUES ($1, $2, 0, '{}') ON CONFLICT DO NOTHING",
+-      [userId, key],
+-    );
+-    if (claimed.rowCount === 0) {
+-      const prior = await db.query("SELECT status, response FROM idempotency_keys WHERE user_id = $1 AND key = $2", [userId, key]);
+-      return { status: prior.rows[0].status as number, response: prior.rows[0].response as unknown };
+-    }
++    // TODO: remember keys and replay responses (the header is already validated above).
+     let result: Outcome;
+     try {
+       result = await op(db, userId);

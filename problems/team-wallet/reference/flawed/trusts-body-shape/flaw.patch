@@ -1,0 +1,11 @@
+diff --git a/src/http.ts b/src/http.ts
+index dc2c96f..647cf94 100644
+--- a/src/http.ts
++++ b/src/http.ts
+@@ -33,6 +33,5 @@ export function requireUser(req: FastifyRequest): string {
+ 
+ export function body(req: FastifyRequest): Record<string, unknown> {
+   const b = req.body;
+-  if (typeof b !== "object" || b === null || Array.isArray(b)) throw badRequest("JSON object body required");
+   return b as Record<string, unknown>;
+ }

@@ -208,6 +208,18 @@ export async function lintPackage(pkg: ProblemPackage): Promise<LintResult> {
     for (const id of r.expected.failing)
       if (!ids.has(id)) errors.push(`${r.name}: expected failing check ${id} does not exist`);
   }
+
+  // A blocking security/reliability check that no flawed reference trips has never been shown to detect
+  // anything: it might pass vacuously.
+  const exercised = new Set(flawed.flatMap((r) => r.expected.failing));
+  const unproven = checks.filter(
+    (c) => c.blocking && (c.stage === "security" || c.stage === "reliability") && !exercised.has(c.id),
+  );
+  if (unproven.length > 0) {
+    warnings.push(
+      `checks no flawed reference trips (detection unproven): ${unproven.map((c) => c.id).join(", ")}`,
+    );
+  }
   return { errors, warnings, checks };
 }
 

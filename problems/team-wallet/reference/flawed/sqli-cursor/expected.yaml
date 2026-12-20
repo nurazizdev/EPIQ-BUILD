@@ -1,0 +1,4 @@
+verdict: SECURITY_BREACH
+failing: [S.injection.sql]
+note: >
+  The pagination cursor is pasted into the SQL text without validation (CWE-89).

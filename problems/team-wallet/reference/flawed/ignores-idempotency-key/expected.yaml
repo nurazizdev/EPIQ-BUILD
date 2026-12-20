@@ -1,0 +1,4 @@
+verdict: RELIABILITY_FAILURE
+failing: [R.idempotency.replay]
+note: >
+  The Idempotency-Key header is required but never stored, so a client retry moves the money again.

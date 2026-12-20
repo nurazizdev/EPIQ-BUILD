@@ -1,0 +1,4 @@
+verdict: SECURITY_BREACH
+failing: [S.authz.only-owner-adds-members]
+note: >
+  Members (not only owners) can add people to a wallet, so a member can bring in accomplices (CWE-285).

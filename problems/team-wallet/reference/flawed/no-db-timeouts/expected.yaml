@@ -1,0 +1,4 @@
+verdict: RELIABILITY_FAILURE
+failing: [R.fault.db-pause]
+note: >
+  The pg pool has no connection or query timeouts. When the database stalls, requests hang until the client gives up instead of failing fast with 503.

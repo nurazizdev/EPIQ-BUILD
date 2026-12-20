@@ -1,0 +1,4 @@
+verdict: SECURITY_BREACH
+failing: [S.authz.read-foreign-history]
+note: >
+  The history endpoint checks authentication but not membership: any user can read any wallet's transactions (CWE-639).

@@ -1,0 +1,14 @@
+diff --git a/src/db.ts b/src/db.ts
+index 285166f..a724ece 100644
+--- a/src/db.ts
++++ b/src/db.ts
+@@ -6,9 +6,6 @@ pg.types.setTypeParser(20, (v: string) => Number(v));
+ export const pool = new pg.Pool({
+   connectionString: process.env.DATABASE_URL,
+   max: 20,
+-  connectionTimeoutMillis: 5_000,
+-  // Client-side timeout so a frozen database yields a fast 503 instead of hanging requests.
+-  query_timeout: 5_000,
+ });
+ 
+ // An idle client losing its connection must never crash the process.

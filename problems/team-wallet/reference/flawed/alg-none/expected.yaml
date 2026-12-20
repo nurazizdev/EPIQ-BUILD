@@ -1,0 +1,4 @@
+verdict: SECURITY_BREACH
+failing: [S.auth.token-forgery]
+note: >
+  Signatures are only verified for alg HS256; a token with alg "none" is accepted unsigned (CWE-347).

