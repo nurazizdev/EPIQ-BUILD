@@ -1,5 +1,7 @@
 verdict: BUILD_FAILED
 failing: []
+# Rules out a build timeout; that the failing step is the blocked download is not pinned (unverified on e2b).
+detail: ["docker compose build failed"]
 base: correct/hostile
 runners: [e2b]
 note: >

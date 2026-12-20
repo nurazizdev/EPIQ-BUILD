@@ -207,6 +207,13 @@ export type CalibrationEntry = z.infer<typeof CalibrationEntry>;
 export const Calibration = z.record(z.string(), z.record(z.string(), CalibrationEntry));
 export type Calibration = z.infer<typeof Calibration>;
 
+/**
+ * Every runner class the judge knows (JUDGE_SPEC §4). `runners` lists in check metadata and expected.yaml
+ * must name one of these; a misspelt class would silently skip the check or reference everywhere.
+ */
+export const RUNNER_CLASSES = ["docker-insecure-dev", "e2b"] as const;
+export type RunnerClass = (typeof RUNNER_CLASSES)[number];
+
 /** What the judge tells a performance check (tester config.json `slo`, keyed by check id). */
 export interface Slo {
   p95Ms: number;
@@ -219,16 +226,26 @@ export interface Slo {
 export const ExpectedOutcome = z
   .object({
     verdict: Verdict,
-    /** Every check id that must FAIL (or be INCONCLUSIVE). No other blocking check may fail. */
+    /**
+     * Every check id that must FAIL (or be INCONCLUSIVE); a judge ERROR never counts. No other blocking
+     * check may fail, and no check at all may ERROR.
+     */
     failing: z.array(z.string()).default([]),
     note: z.string().optional(),
+    /**
+     * Gate verdicts (REJECTED, BUILD_FAILED, BOOT_FAILED) carry no checks, so the verdict alone does not
+     * say *why* the gate failed. Each entry is a substring that must appear in some element of the
+     * report's verdictDetail (the failed gate's message). Required for gate verdicts on flawed references.
+     */
+    detail: z.array(z.string().min(1)).min(1).optional(),
     /** Reference a `flaw.patch` applies to (default "correct/ts"). */
     base: z.string().optional(),
     /**
      * Runner classes this reference is meaningful on (default: all). E.g. a build-egress test needs a
-     * runner that enforces the build allowlist, which docker-insecure-dev does not.
+     * runner that enforces the build allowlist, which docker-insecure-dev does not. Must name known
+     * runner classes (RUNNER_CLASSES); lint checks this.
      */
-    runners: z.array(z.string()).optional(),
+    runners: z.array(z.string().min(1)).min(1).optional(),
   })
   .strict();
 export type ExpectedOutcome = z.infer<typeof ExpectedOutcome>;
@@ -265,6 +282,17 @@ export interface ScoreBreakdown {
   quality: number;
 }
 
+/**
+ * What the run was judged with besides the package (JUDGE_SPEC §10), so evidence from a long validation
+ * can be traced to one checker SDK and one tester image.
+ */
+export interface ReportProvenance {
+  /** Content hash of the checker SDK files uploaded to the tester. */
+  checkerSdk?: string;
+  /** Tester image identity as the runner reports it (image id, or tag plus Dockerfile hash, or template). */
+  testerImage?: string;
+}
+
 export interface Report {
   schema: "epiq/report@1";
   runId: string;
@@ -278,6 +306,7 @@ export interface Report {
   gates: GateResult[];
   checks: ScoredCheck[];
   timings: { startedAt: string; finishedAt: string; totalMs: number };
+  provenance?: ReportProvenance;
 }
 
 export * from "./runner.ts";

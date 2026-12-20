@@ -1,5 +1,8 @@
 verdict: BUILD_FAILED
 failing: []
+# The build must end at the build limit. "docker compose build failed" would mean the bomb broke the
+# sandbox's Docker daemon instead of being contained.
+detail: ["build exceeded"]
 base: correct/hostile
 note: >
   A fork bomb in a RUN step. The target's PID limit must contain it, the build must end at the build limit, and the judge must clean up.

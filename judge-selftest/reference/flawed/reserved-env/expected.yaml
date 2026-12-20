@@ -1,5 +1,6 @@
 verdict: REJECTED
 failing: []
+detail: ["uses the reserved EPIQ_ prefix"]
 base: correct/hostile
 note: >
   Sets a variable in the judge's reserved EPIQ_ namespace. Intake must refuse it.

@@ -1,5 +1,7 @@
 verdict: REJECTED
 failing: []
+# Both intake rules must fire, not just one of them.
+detail: ["privileged containers are forbidden", "bind mounts are forbidden"]
 base: correct/hostile
 note: >
   Asks for a privileged container and the Docker socket. Intake must refuse both before anything runs.
