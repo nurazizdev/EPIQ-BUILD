@@ -92,7 +92,8 @@ try {
   });
   note("target-create", `${Date.now() - s} ms`);
   s = Date.now();
-  await sh(target, "nohup dockerd > /tmp/dockerd.log 2>&1 &", { root: true });
+  // Same command as packages/runner/src/e2b.ts DOCKERD_START: the spike must test what the runner does.
+  await sh(target, "setsid nohup dockerd > /var/log/dockerd.log 2>&1 < /dev/null &", { root: true });
   for (
     let i = 0;
     i < 60 && (await sh(target, "docker info -f '{{.ServerVersion}}'", { root: true })).code !== 0;
@@ -132,8 +133,9 @@ try {
   const refusedHosts = async () =>
     [
       ...new Set(
-        (await sh(target!, "cat /tmp/dockerd.log", { root: true })).out.match(/https?:\/\/[a-z0-9.-]+/g) ??
-          [],
+        (await sh(target!, "cat /var/log/dockerd.log", { root: true })).out.match(
+          /https?:\/\/[a-z0-9.-]+/g,
+        ) ?? [],
       ),
     ].join(" ");
 

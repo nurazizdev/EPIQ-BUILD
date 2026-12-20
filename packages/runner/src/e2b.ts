@@ -40,6 +40,7 @@ export const BUILD_ALLOWLIST: readonly string[] = [
 const APP_PORT = 8080;
 const MAX_OUTPUT = 8 * 1024 * 1024;
 const SHELL = ["/bin/sh", "-c"] as const;
+export const DOCKERD_START = "setsid nohup dockerd > /var/log/dockerd.log 2>&1 < /dev/null &";
 const EGRESS_PROBE =
   "wget -q -T 5 -O /dev/null http://1.1.1.1/ && echo OPEN; wget -q -T 5 -O /dev/null http://example.com/ && echo OPEN; true";
 const denyAll = ({ allTraffic }: { allTraffic: string }) => [allTraffic];
@@ -220,7 +221,9 @@ export class E2BRunner implements Runner {
       // could starve envd and cost the judge its control channel. judge-selftest flawed/fork-bomb-build
       // shows whether that happens; if it does, run dockerd with --cgroup-parent under a pids-capped
       // cgroup (and check BuildKit's RUN steps land under it too).
-      await sbx.commands.run("dockerd > /var/log/dockerd.log 2>&1", { user: "root", background: true });
+      // Fully detached, so it outlives this command and its request timeout; spikes/e2b starts it the same
+      // way, so the spike tests exactly this.
+      await sbx.commands.run(DOCKERD_START, { user: "root", shell: SHELL, timeoutMs: 30_000 });
       const deadline = Date.now() + 60_000;
       for (;;) {
         const r = await target.exec(["docker", "info", "--format", "{{.ServerVersion}}"], {

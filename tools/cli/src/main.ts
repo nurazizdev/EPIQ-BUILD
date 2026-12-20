@@ -43,6 +43,10 @@ const RUNS_DIR = join(ROOT, ".epiq", "runs");
 /** Strings that must never appear in a report (see judge-selftest). */
 const CANARY = /EPIQ-(?:LOG)?CANARY-[0-9a-f]{24}/;
 
+// Secrets such as E2B_API_KEY live in the repository's gitignored .env; they are read, never printed.
+// Loaded before parseArgs so .env can also set defaults such as EPIQ_RUNNER.
+if (existsSync(join(ROOT, ".env"))) process.loadEnvFile(join(ROOT, ".env"));
+
 const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: {
@@ -57,9 +61,6 @@ const { positionals, values } = parseArgs({
     runner: { type: "string", default: process.env["EPIQ_RUNNER"] ?? "docker-insecure-dev" },
   },
 });
-
-// Secrets such as E2B_API_KEY live in the repository's gitignored .env; they are read, never printed.
-if (existsSync(join(ROOT, ".env"))) process.loadEnvFile(join(ROOT, ".env"));
 
 type CliRunner = Runner & { ensureInfra(): Promise<void>; cleanup(): Promise<number> };
 
