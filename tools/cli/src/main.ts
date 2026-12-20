@@ -280,6 +280,10 @@ async function validateSnapshot(snap: Snapshot, args: ValidateArgs): Promise<num
   const { run: refs, skipped } = selectReferences(pkg.references, args.only, cls);
   for (const r of skipped)
     console.log(c.dim(`- ${r.name}: skipped (meaningful only on ${r.expected.runners?.join(", ")})`));
+  if (refs.length === 0) {
+    console.log(c.red(`no selected reference runs on ${cls}: nothing would be validated`));
+    return 1;
+  }
 
   // Rule 5: performance SLOs are calibrated on the target runner class. Without a current calibration
   // the performance checks skip (or use an outdated SLO) and validation would prove nothing about them.
