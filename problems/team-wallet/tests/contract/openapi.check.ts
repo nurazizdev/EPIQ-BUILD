@@ -102,6 +102,7 @@ export default {
         {
           env: { SCHEMATHESIS_HOOKS: HOOKS, EPIQ_WALLETS: `${a.id},${b.id}` },
           timeoutMs: KILL_AFTER_MS,
+          signal: ctx.signal,
           cwd: "/tmp",
         },
       );

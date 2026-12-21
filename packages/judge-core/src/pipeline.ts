@@ -102,7 +102,7 @@ const HARNESS = ["node", "--disable-warning=ExperimentalWarning", "/work/sdk/har
 const PHASE_BUDGET_MS = 130_000;
 /** The harness stops itself this long before its exec timeout, so it can record and exit cleanly. */
 const HARNESS_GRACE_MS = 5_000;
-/** dump_db: honest apps stay far below this even after fuzzing and the load test (JUDGE_SPEC §5.4). */
+/** dump_db: honest apps stay far below this even after fuzzing and the load test (JUDGE_SPEC §7.2). */
 const DUMP_MAX_BYTES = 64 * 1024 * 1024;
 const DUMP_SECONDS = 90;
 /**

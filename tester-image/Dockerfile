@@ -1,6 +1,7 @@
 # Tester sandbox image (dev). Runs the zero-dependency checker harness on plain Node 24 (type stripping),
 # plus the stage tools: k6 for load tests (stage 5a) and Schemathesis for contract fuzzing (stage 3a).
-# Production pins this by digest and records it in every report (judge_run.tester_image_digest).
+# Not pinned by digest yet: base images are pinned by tag. Reports record the image id it ran as
+# (provenance.testerImage); pinning by digest is planned with the platform (THREAT_MODEL T20).
 # Keep tool versions in sync with buildE2BTemplates in packages/runner/src/e2b.ts.
 FROM grafana/k6:2.4.0 AS k6
 

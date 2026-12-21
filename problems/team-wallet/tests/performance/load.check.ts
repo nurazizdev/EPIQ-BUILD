@@ -39,6 +39,7 @@ export default {
           DURATION: `${DURATION_S}s`,
         },
         timeoutMs: KILL_AFTER_MS,
+        signal: ctx.signal,
         // k6 prints nothing useful on stdout with --quiet; the summary goes to SUMMARY_PATH.
         stdoutLimit: 0,
       });

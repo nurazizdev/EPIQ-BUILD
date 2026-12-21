@@ -417,6 +417,16 @@ class DockerSandbox implements Sandbox {
 }
 
 /**
+ * Egress probe after the network lock: an IP literal and a DNS name must both be unreachable. Any HTTP
+ * answer means the network is open, an error status included: busybox wget exits 1 for "server returned
+ * error: HTTP/1.1 403" exactly as for an unreachable host, so the output decides, not the exit code. The
+ * PROBED marker proves the script ran to the end.
+ */
+export const DEV_EGRESS_PROBE =
+  'for u in http://1.1.1.1/ http://example.com/; do o=$(wget -T 3 -O /dev/null "$u" 2>&1) && echo OPEN; ' +
+  'case "$o" in *"server returned error"*|*"HTTP/"*) echo OPEN;; esac; done; echo PROBED';
+
+/**
  * The tester. busybox `timeout` kills only its direct child, so a harness that timed out could leave k6 or
  * schemathesis children generating load into the next batch. The tester runs one command at a time, so
  * after a timeout everything in it except PID 1 (`sleep infinity`) is killed.
@@ -455,16 +465,10 @@ class DockerTarget extends DockerSandbox implements TargetSandbox {
   async lockNetwork(): Promise<void> {
     const r = await this.runner.dockerRun(["network", "disconnect", INFRA_NETWORK, this.id]);
     if (r.exitCode !== 0) throw new Error(`network lock failed: ${r.stderr.trim()}`);
-    // Egress probe: both an IP literal and a DNS name must be unreachable now.
-    const probe = await this.exec(
-      [
-        "sh",
-        "-c",
-        "wget -q -T 3 -O /dev/null http://1.1.1.1/ 2>/dev/null && echo OPEN; wget -q -T 3 -O /dev/null http://example.com/ 2>/dev/null && echo OPEN; true",
-      ],
-      { timeoutMs: 20_000 },
-    );
-    if (probe.stdout.includes("OPEN")) throw new Error("egress probe succeeded after network lock");
+    const probe = await this.exec(["sh", "-c", DEV_EGRESS_PROBE], { timeoutMs: 20_000 });
+    if (probe.stdout.includes("OPEN")) throw new Error("egress probe got an answer after network lock");
+    if (probe.timedOut || !probe.stdout.includes("PROBED"))
+      throw new Error("egress probe after network lock did not finish: aborting the run");
   }
 
   /** Removes the target, anything else still labelled with its run, and the run network. */

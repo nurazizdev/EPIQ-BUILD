@@ -220,6 +220,19 @@ describe("tool runner (F20)", () => {
     });
     expect(classifyEnd(r).kind).toBe("timed-out");
   });
+  it("a cancelled check kills its tool at once", async () => {
+    const ac = new AbortController();
+    const started = Date.now();
+    const p = runTool(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], {
+      env: {},
+      timeoutMs: 30_000,
+      signal: ac.signal,
+    });
+    setTimeout(() => ac.abort(new Error("phase cap")), 200);
+    const r = await p;
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(classifyEnd(r)).toEqual({ kind: "killed", signal: "SIGKILL" });
+  });
   it("scrub and tail", () => {
     expect(scrub("token abc and abc", ["abc", ""])).toBe("token [Filtered] and [Filtered]");
     expect(tail("a\n\nb\nc\nd\n", 2)).toBe("c | d");

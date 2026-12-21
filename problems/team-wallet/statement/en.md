@@ -49,11 +49,20 @@ least the following:
 
 Submit a repository with a `compose.yaml` at its root that follows the **EPIQ Compose Profile**:
 
-- A service named `app`, built from source (`build:`), listening on port **8080** (`PORT` env var).
-- Up to 3 runtime services. Optionally one service labelled `epiq.role: test` with your own tests.
-- No `image:`, `ports:`, `privileged`, custom networks, bind mounts or host access. Official language and
-  OS base images only (`node`, `python`, `golang`, `eclipse-temurin`, `debian`, …).
-- **Don't run your own database.** The judge provides PostgreSQL 16 and injects:
+- A service named `app`, built from source (`build:` pointing at a directory of your repository), listening
+  on port **8080** (`PORT` env var).
+- Up to 3 runtime services. Optionally one service labelled `epiq.role: test` with your own tests (accepted,
+  but the judge doesn't run it yet).
+- No `image:`, `ports:`, `privileged`, custom networks, bind mounts or host access. No `env_file`, `extends`,
+  `include`, `secrets` or `configs`.
+- Plain YAML only: no `${…}` variables or any other `$` (the judge injects the environment at runtime), and
+  no anchors merged with `<<`. Compose would resolve these itself, so the judge can't check them.
+- Official language and OS base images only (`node`, `python`, `golang`, `eclipse-temurin`, `debian`, …).
+  `COPY --from` may only name an earlier stage of the same Dockerfile. No parser directives (`# syntax=`)
+  and no `# key=value` comments above the first `FROM`.
+- **Don't run your own database.** The judge provides PostgreSQL 16. Your app connects as an ordinary user
+  that owns its database, not as a superuser, so don't rely on superuser-only features (untrusted
+  extensions, `COPY … PROGRAM`). The judge injects:
 
   | Variable | Meaning |
   |---|---|
@@ -66,10 +75,10 @@ Submit a repository with a `compose.yaml` at its root that follows the **EPIQ Co
 - `GET /health` returns `200` once you're ready. You have **90 seconds** after start.
 - Dependencies are installed during the build (internet allowed, 10 minutes max). At runtime your app has
   **no internet access**.
-- Resources: 2 vCPU and 4 GiB RAM shared by your services and the database.
+- Resources: 2 vCPU and 4 GiB RAM in total. Your services share 3 GiB of it; the database has its own 512 MiB.
 
-[`contract/compose.dev.yaml`](../contract/compose.dev.yaml) starts the same PostgreSQL locally, so you can
-develop against what the judge provides.
+[`contract/compose.dev.yaml`](../contract/compose.dev.yaml) starts the same PostgreSQL locally, with the same kind of
+user, so you can develop against what the judge provides.
 
 ## Judging
 
@@ -79,7 +88,7 @@ develop against what the judge provides.
 | Functional | 40 | Subtasks F1 auth (20), F2 wallets (20), F3 transfers (40), F4 history (20), scaled to 40. A subtask counts only if all of its checks pass. |
 | Security | 30 | Weighted by severity: critical 10, high 6, medium 3, low 1 |
 | Reliability | 15 | Concurrency, idempotency, durability, failure handling |
-| Performance | 5 | 100 requests per second for 20 seconds: balance reads, transfers, history pages and logins. Requests keep arriving at that rate whether or not earlier ones have finished. p95 latency of everything except logins must stay under max(200 ms, 3 × the reference solution's p95 on the same hardware), and fewer than 1% of all requests may fail. Requests your app can't keep up with count as failed. Logins are left out of the p95 because their speed depends on how strong your password hashing is, but they must not slow everything else down. Exceeding either gives `PERFORMANCE_LIMIT_EXCEEDED`. Points fall linearly from 5 at the latency limit to 0 at twice the limit. |
+| Performance | 5 | 100 requests per second for 20 seconds: balance reads, transfers, history pages and logins. Requests keep arriving at that rate whether or not earlier ones have finished. p95 latency of everything except logins must stay under max(200 ms, 3 × the reference solution's p95 on the same hardware), and at most 1% of all requests may fail. Requests your app can't keep up with, and requests still unanswered when the test ends, count as failed. Logins are left out of the p95 because their speed depends on how strong your password hashing is, but they must not slow everything else down. Exceeding either gives `PERFORMANCE_LIMIT_EXCEEDED`. Points fall linearly from 5 at the latency limit to 0 at twice the limit. |
 | Quality | 10 | **Not judged yet: every submission currently gets all 10 points.** Planned: static analysis, dependency vulnerabilities and secrets in the repository. |
 
 **Run the contract check yourself.** Install [Schemathesis](https://schemathesis.io) exactly

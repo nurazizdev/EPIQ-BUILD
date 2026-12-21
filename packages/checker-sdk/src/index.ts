@@ -106,7 +106,7 @@ export interface Ctx {
    */
   readonly signal: AbortSignal;
   /**
-   * HTTP request against the target; records evidence. Network errors/timeouts resolve with status 0.
+   * HTTP request against the target; records evidence. Network errors/timeouts resolve with status 0, also when the headers came but the body never finished.
    * When the judge cancels the check (its phase cap expired), the request is aborted and the promise
    * rejects with an error named "AbortError"; so do ctx.sleep and ctx.parallel.
    */
@@ -302,6 +302,10 @@ export function createContext(opts: {
     } catch (e) {
       // Cancelled by the judge, not a network problem: reject, and record nothing.
       if (signal?.aborted) throw aborted();
+      // No complete answer, even if the headers came: a status whose body never finished (a timeout or a
+      // reset mid-body) must not read as an answer. A 200 with a stalled body would otherwise pass a leak
+      // probe that never saw the body.
+      status = 0;
       text = `network error: ${(e as Error).message}`;
     }
     const ms = Math.round(performance.now() - started);

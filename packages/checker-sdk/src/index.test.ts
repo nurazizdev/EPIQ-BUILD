@@ -249,8 +249,8 @@ describe("ctx.request: bounded body reads (F15)", () => {
     const started = Date.now();
     const r = await ctx.get("/dribble", { timeoutMs: 400 });
     expect(Date.now() - started).toBeLessThan(2_000);
-    // Status as sent; the body read failed, which the text reports (checks match /timeout/i on it).
-    expect(r.status).toBe(200);
+    // Headers came, the body never finished: no complete answer, so status 0 (checks match /timeout/i).
+    expect(r.status).toBe(0);
     expect(r.text).toMatch(/^network error: .*timeout/i);
     expect(r.json).toBeUndefined();
     await closed.get("/dribble");

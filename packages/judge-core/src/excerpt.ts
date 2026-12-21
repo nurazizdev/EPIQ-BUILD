@@ -1,5 +1,5 @@
 /**
- * Log excerpts for gate messages, JudgeError details and debug output (JUDGE_SPEC §8: build logs are
+ * Log excerpts for gate messages, JudgeError details and debug output (JUDGE_SPEC §9: build logs are
  * truncated to 64 KB). Exec output is captured up to several MiB per stream, and a hostile build can print
  * one multi-megabyte line, so a line count alone does not bound an excerpt: it is capped in bytes too.
  */

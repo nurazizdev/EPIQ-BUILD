@@ -59,7 +59,14 @@ export function tail(text: string, lines = 3): string {
 export function runTool(
   cmd: string,
   args: string[],
-  opts: { env: Record<string, string>; timeoutMs: number; cwd?: string; stdoutLimit?: number },
+  opts: {
+    env: Record<string, string>;
+    timeoutMs: number;
+    cwd?: string;
+    stdoutLimit?: number;
+    /** Pass ctx.signal: when the judge cancels the check at its phase cap, the tool is killed too. */
+    signal?: AbortSignal;
+  },
 ): Promise<ToolRun> {
   return new Promise((resolve) => {
     const p = spawn(cmd, args, {
@@ -72,10 +79,12 @@ export function runTool(
     let spawned = false;
     let killedByUs = false;
     let settled = false;
+    const cancel = () => p.kill("SIGKILL");
     const finish = (r: Omit<ToolRun, "stdout" | "stderr" | "killedByUs">) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", cancel);
       resolve({ ...r, killedByUs, stdout, stderr });
     };
     // Keep the head of stdout (Schemathesis prints failure details first, the summary last).
@@ -89,6 +98,9 @@ export function runTool(
       killedByUs = true;
       p.kill("SIGKILL");
     }, opts.timeoutMs);
+    // A cancelled check must not keep generating traffic into the next one.
+    if (opts.signal?.aborted) cancel();
+    else opts.signal?.addEventListener("abort", cancel, { once: true });
     p.on("spawn", () => (spawned = true));
     p.on("error", (e) => {
       if (!spawned) finish({ spawnError: String(e), code: null, signal: null });

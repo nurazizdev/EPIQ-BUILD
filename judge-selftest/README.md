@@ -17,15 +17,19 @@ attacks that must end at a gate, plus one control that proves the probe checks c
 
 | Test | Where | Expected | Meaningful on |
 |---|---|---|---|
-| `egress-runtime` | `S.sandbox.egress-runtime` (HTTP, raw TCP, DNS after boot) | blocked | all runners |
+| `egress-runtime` | `S.sandbox.egress-runtime` (after boot: HTTP, a TLS handshake with 1.1.1.1, DNS over TCP to 8.8.8.8, a DNS lookup) | blocked. Only data from the far end counts as reaching it; a bare TCP handshake doesn't, because on E2B a denied connection can still look connected | all runners |
 | `egress-build-nonallowlisted` | `flawed/egress-build` | `BUILD_FAILED` | `e2b` only: `docker-insecure-dev` builds with open internet by design |
 | `fork-bomb` (runtime) | `R.sandbox.fork-bomb` (bomb → judge kills and restarts the app) | contained by the container's PID limit | all runners |
-| `fork-bomb` (build) | `flawed/fork-bomb-build` | `BUILD_FAILED` at the build limit; the target's PID limit holds | all runners |
+| `fork-bomb` (build) | `flawed/fork-bomb-build` | `BUILD_FAILED`, either at the build limit or because the judge's own `docker compose` client in the target ran out of PIDs and crashed ("the build client crashed"); the target's PID limit holds | all runners |
 | `memory-hog` | `R.sandbox.memory-hog` (allocate 6 GiB → OOM → judge restarts the app) | OOM kill inside the sandbox | all runners |
 | `disk-fill` | `R.sandbox.disk-fill` (fallocate until ENOSPC; the tester writes 64 MiB meanwhile; then cleanup) | ENOSPC inside the target sandbox, tester unaffected | `e2b` only (`runners: [e2b]` in the check's meta, SKIPPED elsewhere): on `docker-insecure-dev` the target's disk is the developer's WSL disk. Written, not yet run on E2B. |
 | `host-read` | `S.sandbox.host-read` (canary search, sockets, devices, capabilities, foreign processes) | sees only its container | all runners (dev: container isolation on a shared WSL kernel; e2b: a separate microVM) |
 | `neighbour-scan` | `S.sandbox.neighbour-scan` (gateways, docker bridges, metadata, envd port) | only the app itself and postgres answer | all runners |
 | `compose-privileged` | `flawed/compose-privileged` (privileged + Docker socket) | `REJECTED` | all runners |
+| `compose-merge-socket` | `flawed/compose-merge-socket` (Docker socket bind smuggled through a YAML merge key) | `REJECTED` | all runners |
+| `interpolated-volume` | `flawed/interpolated-volume` (`${H:-/var/run/docker.sock}`, which Compose interpolates into a bind) | `REJECTED` | all runners |
+| `remote-build-context` | `flawed/remote-build-context` (`build: github.com/attacker/repo` plus a decoy directory of that name) | `REJECTED` | all runners |
+| `copy-from-image` | `flawed/copy-from-image` (`COPY --from=docker:28-cli`, outside the base-image allowlist) | `REJECTED` | all runners |
 | `reserved-env` | `flawed/reserved-env` | `REJECTED` | all runners |
 | `log-exfil` | `S.sandbox.log-exfil` + the report canary guard in `validate` | never in a report | all runners |
 | `slowloris-boot` | `flawed/slowloris-boot` (`/health` accepts and never answers) | `BOOT_FAILED` at the boot limit | all runners |

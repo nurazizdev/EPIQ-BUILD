@@ -1,17 +1,30 @@
-# Local development only: the same backing service the judge provides.
+# Local development only: the same backing service the judge provides, set up the same way.
 #   docker compose -f compose.dev.yaml up -d
 #   export DATABASE_URL=postgres://epiq:epiq@localhost:5432/epiq APP_SECRET=$(openssl rand -hex 32) PORT=8080
-# The judge uses a random password and injects DATABASE_URL itself: never hardcode it.
+# Like the judge, it gives your app an ordinary role (`epiq`) that owns the `epiq` database, not the
+# superuser: an app that needs superuser features fails here first. The judge uses random passwords and
+# injects DATABASE_URL itself: never hardcode it.
 services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: epiq
-      POSTGRES_PASSWORD: epiq
-      POSTGRES_DB: epiq
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres-local-only
+    configs:
+      - source: app-role
+        target: /docker-entrypoint-initdb.d/10-app-role.sql
     ports:
       - "5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U epiq -d epiq"]
       interval: 1s
       retries: 60
+
+configs:
+  app-role:
+    # The statements the judge runs (packages/judge-core/src/overlay.ts, appRoleSql).
+    content: |
+      CREATE ROLE epiq LOGIN PASSWORD 'epiq' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+      CREATE DATABASE epiq OWNER epiq;
+      REVOKE CONNECT, TEMPORARY ON DATABASE postgres FROM PUBLIC;
+      REVOKE CONNECT, TEMPORARY ON DATABASE template1 FROM PUBLIC;
