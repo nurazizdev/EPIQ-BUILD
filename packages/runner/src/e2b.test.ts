@@ -28,7 +28,9 @@ import {
   TESTER_SETUP_COMMANDS,
   K6_SHA256,
   K6_URL,
+  classifyEgressProbe,
   dockerdStartScript,
+  egressProbeScript,
   isCommandDeadline,
   registryMirrorHost,
   runEgressProbes,
@@ -321,6 +323,25 @@ describe("egress probes fail closed (F05)", () => {
     await expect(runEgressProbes(new E2BBox(f.asSdk), TARGET_EGRESS_PROBES, "target")).rejects.toThrow(
       /http:\/\/example\.com\/ got an answer \(exit 0\): egress is open/,
     );
+  });
+
+  it("classifies a run only from its own completion marker", () => {
+    const p = TARGET_EGRESS_PROBES[0];
+    if (!p) throw new Error("no probe");
+    expect(egressProbeScript(p)).toMatch(new RegExp(`echo "${PROBE_DONE} \\$\\?"$`));
+    expect(classifyEgressProbe(p, { stdout: `${PROBE_DONE} 4\n`, timedOut: false })).toEqual({
+      state: "blocked",
+      rc: 4,
+    });
+    expect(classifyEgressProbe(p, { stdout: `${PROBE_DONE} 0`, timedOut: false })).toEqual({
+      state: "open",
+      rc: 0,
+    });
+    // A marker that is not the last line (the probe's own output cannot fake it) or a timeout is inconclusive.
+    expect(classifyEgressProbe(p, { stdout: `${PROBE_DONE} 4\nmore`, timedOut: false }).state).toBe(
+      "inconclusive",
+    );
+    expect(classifyEgressProbe(p, { stdout: `${PROBE_DONE} 4`, timedOut: true }).state).toBe("inconclusive");
   });
 
   it("treats a server error response as an answer", async () => {

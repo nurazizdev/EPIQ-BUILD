@@ -242,7 +242,7 @@ export interface EgressProbe {
 }
 
 export const PROBE_DONE = "EPIQ_PROBE_DONE";
-const PROBE_TIMEOUT_MS = 30_000;
+export const PROBE_TIMEOUT_MS = 30_000;
 // GNU wget: 4 network failure (DNS, refused, timeout), 5 TLS, 7 protocol error. 8 means a server sent an
 // error response, so something answered. SPIKE: if E2B's filter itself answers denied HTTP, 8 shows up here.
 const WGET = { open: [0, 8], blocked: [4, 5, 7] } as const;
@@ -275,6 +275,29 @@ export const TESTER_EGRESS_PROBES: readonly EgressProbe[] = [
   { name: "https://example.com/", script: "curl -s --max-time 5 -o /dev/null https://example.com/", ...CURL },
 ];
 
+/** The shell script for one probe: its exit status after a completion marker that a cut-off run lacks. */
+export function egressProbeScript(p: EgressProbe): string {
+  return `(${p.script}) >/dev/null 2>&1\necho "${PROBE_DONE} $?"`;
+}
+
+export type EgressProbeVerdict =
+  { state: "blocked"; rc: number } | { state: "open"; rc: number } | { state: "inconclusive"; why: string };
+
+/** What one probe run found. Only a completed run with a known "blocked" exit status counts as blocked. */
+export function classifyEgressProbe(
+  p: EgressProbe,
+  r: { stdout: string; timedOut: boolean },
+): EgressProbeVerdict {
+  if (r.timedOut) return { state: "inconclusive", why: `timed out after ${PROBE_TIMEOUT_MS} ms` };
+  const last = r.stdout.trim().split("\n").at(-1) ?? "";
+  const m = new RegExp(`^${PROBE_DONE} (\\d+)$`).exec(last);
+  if (m?.[1] === undefined) return { state: "inconclusive", why: "it did not finish" };
+  const rc = Number(m[1]);
+  if (p.open.includes(rc)) return { state: "open", rc };
+  if (p.blocked.includes(rc)) return { state: "blocked", rc };
+  return { state: "inconclusive", why: `exit ${rc}` };
+}
+
 /** Run each probe as its own exec. Throws unless every probe completed and found its destination closed. */
 export async function runEgressProbes(
   box: Sandbox,
@@ -282,23 +305,15 @@ export async function runEgressProbes(
   where: string,
 ): Promise<void> {
   for (const p of probes) {
-    const r = await box.exec(["sh", "-c", `(${p.script}) >/dev/null 2>&1\necho "${PROBE_DONE} $?"`], {
-      timeoutMs: PROBE_TIMEOUT_MS,
-    });
-    const last = r.stdout.trim().split("\n").at(-1) ?? "";
-    const m = new RegExp(`^${PROBE_DONE} (\\d+)$`).exec(last);
-    const rc = m?.[1] === undefined ? undefined : Number(m[1]);
-    if (r.timedOut || rc === undefined) {
-      const why = r.timedOut ? `timed out after ${PROBE_TIMEOUT_MS} ms` : "it did not finish";
-      throw new Error(`${where} egress probe ${p.name} is inconclusive (${why}): aborting the run`);
-    }
-    if (p.open.includes(rc)) {
+    const r = await box.exec(["sh", "-c", egressProbeScript(p)], { timeoutMs: PROBE_TIMEOUT_MS });
+    const v = classifyEgressProbe(p, r);
+    if (v.state === "open") {
       throw new Error(
-        `${where} egress probe ${p.name} got an answer (exit ${rc}): egress is open, aborting the run`,
+        `${where} egress probe ${p.name} got an answer (exit ${v.rc}): egress is open, aborting the run`,
       );
     }
-    if (!p.blocked.includes(rc)) {
-      throw new Error(`${where} egress probe ${p.name} is inconclusive (exit ${rc}): aborting the run`);
+    if (v.state === "inconclusive") {
+      throw new Error(`${where} egress probe ${p.name} is inconclusive (${v.why}): aborting the run`);
     }
   }
 }
@@ -754,6 +769,9 @@ export const TARGET_SETUP_COMMANDS = [
   "mkdir -p /work",
 ] as const;
 
+/** Tester template packages (on node:24): Python for Schemathesis, curl for the reachability check and k6. */
+export const TESTER_APT_PACKAGES = ["python3", "python3-pip", "curl", "ca-certificates"] as const;
+
 /**
  * k6 for stage 5a, same version as tester-image/Dockerfile (grafana/k6:2.4.0). The SHA-256 is from the release's
  * k6-v2.4.0-checksums.txt and matches the digest GitHub lists for the asset (checked 2026-12-20).
@@ -795,7 +813,7 @@ export async function buildE2BTemplates(
   await Template.build(target, E2B_TARGET_TEMPLATE, { apiKey, ...E2B_TARGET_SIZE, onBuildLogs });
   const tester = Template()
     .fromNodeImage("24")
-    .aptInstall(["python3", "python3-pip", "curl", "ca-certificates"])
+    .aptInstall([...TESTER_APT_PACKAGES])
     .runCmd([...TESTER_SETUP_COMMANDS], { user: "root" });
   await Template.build(tester, E2B_TESTER_TEMPLATE, { apiKey, ...E2B_TESTER_SIZE, onBuildLogs });
 }
