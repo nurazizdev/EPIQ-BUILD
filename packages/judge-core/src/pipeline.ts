@@ -8,7 +8,6 @@ import { randomBytes, randomInt } from "node:crypto";
 import { posix } from "node:path";
 import {
   CheckMeta,
-  CheckResultsFile,
   type Calibration,
   type CheckResult,
   type CheckStage,
@@ -30,10 +29,12 @@ import {
   isSafeRelativePath,
   type ComposeAnalysis,
 } from "./composeProfile.ts";
+import { collectBatchResults, errorResult, timeLimitResult } from "./harnessResults.ts";
+import { hostSuspended, suspensionMessage, watchHostSuspend, type HostClock } from "./hostSuspend.ts";
 import { checkManifest, type SubmissionManifest } from "./intake.ts";
 import { POSTGRES_SERVICE, buildOverlay } from "./overlay.ts";
 import { computeSlos } from "./slo.ts";
-import { computeVerdict } from "./verdict.ts";
+import { ZERO_SCORE, computeVerdict, type VerdictOutput } from "./verdict.ts";
 import { JUDGE_VERSION } from "./version.ts";
 
 export interface JudgeRequest {
@@ -60,6 +61,8 @@ export interface JudgeRequest {
   log?: (line: string) => void;
   /** Dev only: leave sandboxes running after the run. */
   keepSandboxes?: boolean;
+  /** Tests only: the clocks behind the run deadline and host suspension detection. */
+  clock?: HostClock;
 }
 
 export interface JudgeOutcome {
@@ -77,7 +80,10 @@ const STAGE_ORDER: readonly CheckStage[] = [
   "quality",
 ];
 const HARNESS = ["node", "--disable-warning=ExperimentalWarning", "/work/sdk/harness.ts"];
+/** Exec budget per check in a batch: the harness's 120 s phase cap plus slack. */
 const PHASE_BUDGET_MS = 130_000;
+/** The harness stops itself this long before its exec timeout, so it can record and exit cleanly. */
+const HARNESS_GRACE_MS = 5_000;
 const POSTGRES_IMAGE = "postgres:16-alpine";
 
 /** Files never uploaded from a submission (dev runner; production intake has its own rules). */
@@ -95,7 +101,13 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
   const runId = req.runId ?? newRunId();
   const log = req.log ?? (() => undefined);
   const startedAt = new Date();
-  const deadline = startedAt.getTime() + req.problem.limits.total_seconds * 1000;
+  // Deadlines and durations use the monotonic clock: a wall-clock step must not move them. Host sleep
+  // is caught by the heartbeat instead, which invalidates the run (see finish()).
+  const clock = req.clock;
+  const mono = clock ? () => clock.mono() : () => performance.now();
+  const t0 = mono();
+  const deadline = t0 + req.problem.limits.total_seconds * 1000;
+  const heartbeat = watchHostSuspend(clock ? { clock } : {});
   const gates: GateResult[] = [];
   const debug: JudgeOutcome["debug"] = {};
   let checks: ScoredCheck[] = [];
@@ -105,12 +117,22 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
 
   const finish = (forced?: { verdict: Verdict; detail: string[] }): JudgeOutcome => {
     const finishedAt = new Date();
-    const v = forced
-      ? {
-          ...forced,
-          score: { total: 0, functional: 0, security: 0, reliability: 0, performance: 0, quality: 0 },
-        }
+    const hostStall = heartbeat.stop();
+    let v: VerdictOutput = forced
+      ? { ...forced, score: { ...ZERO_SCORE }, erroredChecks: [] }
       : computeVerdict({ mode: req.mode, gates, checks, problem: req.problem });
+    if (hostSuspended(hostStall)) {
+      // Every timer expired at once on resume, so gate failures, time limits and harness timeouts in
+      // this run say nothing about the submission: whatever the checks said, the run must be repeated.
+      const why = suspensionMessage(hostStall);
+      log(`judge error: ${why}`);
+      v = {
+        verdict: "JUDGE_ERROR",
+        detail: [why, ...(forced?.detail ?? [])],
+        score: { ...ZERO_SCORE },
+        erroredChecks: [],
+      };
+    }
     const report: Report = {
       schema: "epiq/report@1",
       runId,
@@ -120,13 +142,15 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
       runnerClass: req.runner.runnerClass,
       verdict: v.verdict,
       verdictDetail: v.detail,
+      ...(v.erroredChecks.length > 0 ? { erroredChecks: v.erroredChecks } : {}),
       score: v.score,
       gates,
       checks,
       timings: {
         startedAt: startedAt.toISOString(),
         finishedAt: finishedAt.toISOString(),
-        totalMs: finishedAt.getTime() - startedAt.getTime(),
+        totalMs: Math.round(mono() - t0),
+        hostStall,
       },
     };
     return { report, debug };
@@ -239,7 +263,7 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     const elsewhere = (m: CheckMeta) => m.runners !== undefined && !m.runners.includes(runnerClass);
     log(`running ${selected.filter((m) => !elsewhere(m)).length} checks`);
     const results = await runChecks(
-      { req, target: tgt, tester, compose, deadline, log },
+      { req, target: tgt, tester, compose, deadline, now: mono, log },
       selected.filter((m) => !elsewhere(m)),
     );
     for (const m of selected.filter(elsewhere)) {
@@ -370,7 +394,9 @@ interface RunCtx {
   target: TargetSandbox;
   tester: Sandbox;
   compose: (...args: string[]) => string[];
+  /** Run deadline on the `now` clock (monotonic). */
   deadline: number;
+  now: () => number;
   log: (line: string) => void;
 }
 
@@ -392,14 +418,7 @@ async function runChecks(rc: RunCtx, metas: CheckMeta[]): Promise<Map<string, Ch
   for (const [key, batch] of batches) {
     const phase = key.split("\u0000")[1] ?? "run";
     rc.log(`  ${batch[0]?.stage}: ${batch.map((m) => m.id).join(", ")}`);
-    for (const r of await harnessRun(
-      rc,
-      batch.map((m) => m.id),
-      phase,
-      true,
-      batchNo++,
-    ))
-      results.set(r.id, r);
+    for (const r of await harnessRun(rc, batch, phase, true, batchNo++)) results.set(r.id, r);
   }
 
   // Multi-step checks with judge actions run last, one at a time, because they disturb the app.
@@ -409,22 +428,23 @@ async function runChecks(rc: RunCtx, metas: CheckMeta[]): Promise<Map<string, Ch
       `  ${m.stage}: ${m.id} [${m.steps.map((s) => ("run" in s ? s.run : `<${s.action}>`)).join(" → ")}]`,
     );
     const env = { dbPaused: false, appDown: false };
-    const started = Date.now();
+    const started = rc.now();
+    const elapsed = () => Math.round(rc.now() - started);
     for (let i = 0; i < m.steps.length; i++) {
       const step = m.steps[i];
       if (!step) break;
       const last = i === m.steps.length - 1;
       if ("run" in step) {
-        const [r] = await harnessRun(rc, [m.id], step.run, last, batchNo++);
+        const [r] = await harnessRun(rc, [m], step.run, last, batchNo++);
         if (r) {
-          results.set(m.id, { ...r, durationMs: Date.now() - started });
+          results.set(m.id, { ...r, durationMs: elapsed() });
           break;
         }
         if (last) results.set(m.id, errorResult(m.id, "check produced no result in its final phase"));
       } else {
         const failure = await control(rc, step.action, m, env);
         if (failure) {
-          results.set(m.id, { ...failure, durationMs: Date.now() - started });
+          results.set(m.id, { ...failure, durationMs: elapsed() });
           break;
         }
         if (last)
@@ -436,20 +456,26 @@ async function runChecks(rc: RunCtx, metas: CheckMeta[]): Promise<Map<string, Ch
   return results;
 }
 
-function errorResult(id: string, message: string): CheckResult {
-  return { id, outcome: "ERROR", positiveControl: "NOT_APPLICABLE", message, durationMs: 0 };
-}
-
 async function harnessRun(
   rc: RunCtx,
-  ids: string[],
+  metas: readonly CheckMeta[],
   phase: string,
   final: boolean,
   n: number,
 ): Promise<CheckResult[]> {
-  const remaining = rc.deadline - Date.now();
-  if (remaining <= 0) return ids.map((id) => errorResult(id, "run exceeded the problem's total time limit"));
-  const out = `/work/out/${n}.json`;
+  const totalSeconds = rc.req.problem.limits.total_seconds;
+  const remaining = rc.deadline - rc.now();
+  if (remaining <= 0) {
+    const why = `the run reached the problem's ${totalSeconds} s total time limit before this check ran`;
+    return metas.map((m) => timeLimitResult(m, why));
+  }
+  const budget = metas.length * PHASE_BUDGET_MS;
+  const timeoutMs = Math.min(budget, remaining);
+  const timeLimitWhy =
+    timeoutMs < budget
+      ? `the run reached the problem's ${totalSeconds} s total time limit`
+      : `the check batch ran over its ${Math.round(budget / 1000)} s budget`;
+  const out = `/work/out/${n}.jsonl`;
   const r = await rc.tester.exec(
     [
       ...HARNESS,
@@ -459,24 +485,24 @@ async function harnessRun(
       "--config",
       "/work/config.json",
       "--ids",
-      ids.join(","),
+      metas.map((m) => m.id).join(","),
       "--phase",
       phase,
       "--final",
       final ? "1" : "0",
       "--out",
       out,
+      // The harness ends unfinished checks itself before this exec is killed, and exits.
+      "--budget-ms",
+      String(Math.max(1_000, Math.round(timeoutMs - HARNESS_GRACE_MS))),
     ],
-    { timeoutMs: Math.min(ids.length * PHASE_BUDGET_MS, remaining) },
+    { timeoutMs },
   );
-  if (r.exitCode !== 0) {
-    const why = r.timedOut ? "harness timed out" : `harness failed: ${tail(r.stderr, 8)}`;
-    return ids.map((id) => errorResult(id, why));
-  }
-  const raw = await rc.tester.readFile(out);
-  const parsed = raw === null ? null : CheckResultsFile.safeParse(JSON.parse(raw));
-  if (!parsed?.success) return ids.map((id) => errorResult(id, "harness produced an invalid results file"));
-  return parsed.data.results;
+  // Read the results even after a timeout or crash: finished checks keep their result. `cat` through
+  // exec (not readFile) because exec reports when the runner cut the output off.
+  const read = await rc.tester.exec(["cat", out], { timeoutMs: 60_000 });
+  const file = read.exitCode === 0 ? { text: read.stdout, truncated: read.truncated === true } : null;
+  return collectBatchResults({ metas, final, exec: r, file, timeLimitWhy });
 }
 
 /** Perform a judge action between checker phases. Returns a result only if the check must end here. */

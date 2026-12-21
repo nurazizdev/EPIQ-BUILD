@@ -55,6 +55,7 @@ describe("computeVerdict", () => {
     mode?: SubmissionMode;
     verdict: string;
     detail?: string[];
+    erroredChecks?: string[];
   }> = [
     { name: "everything passes", checks: allPass, verdict: "ACCEPTED" },
     {
@@ -134,6 +135,80 @@ describe("computeVerdict", () => {
       name: "blocking judge error -> JUDGE_ERROR",
       checks: [...allPass, check("R.fault.db", "reliability", "ERROR")],
       verdict: "JUDGE_ERROR",
+      detail: ["R.fault.db"],
+      erroredChecks: [],
+    },
+    {
+      name: "a proven breach survives a judge error elsewhere",
+      checks: [
+        ...allPass.filter((c) => c.stage !== "security"),
+        check("S.authz.idor", "security", "FAIL"),
+        check("R.fault.db", "reliability", "ERROR"),
+      ],
+      verdict: "SECURITY_BREACH",
+      detail: ["CWE-639"],
+      erroredChecks: ["R.fault.db"],
+    },
+    {
+      name: "a functional FAIL decides the verdict despite security ERRORs",
+      checks: [
+        check("F.a.one", "functional", "FAIL"),
+        check("S.authz.idor", "security", "ERROR"),
+        check("S.authz.other", "security", "ERROR"),
+      ],
+      verdict: "WRONG_BEHAVIOR",
+      detail: ["F.a.one"],
+      erroredChecks: ["S.authz.idor", "S.authz.other"],
+    },
+    {
+      name: "a performance FAIL decides the verdict despite an ERROR",
+      checks: [check("P.load.p95", "performance", "FAIL"), check("R.fault.db", "reliability", "ERROR")],
+      verdict: "PERFORMANCE_LIMIT_EXCEEDED",
+      erroredChecks: ["R.fault.db"],
+    },
+    {
+      name: "INCONCLUSIVE is not proof: with a blocking ERROR the run is JUDGE_ERROR",
+      checks: [
+        check("S.authz.idor", "security", "INCONCLUSIVE"),
+        check("R.fault.db", "reliability", "ERROR"),
+      ],
+      verdict: "JUDGE_ERROR",
+      detail: ["R.fault.db"],
+    },
+    {
+      name: "a non-blocking ERROR does not change the verdict but is recorded",
+      checks: [
+        ...allPass,
+        check("S.auth.bruteforce", "security", "ERROR", { blocking: false, severity: "medium" }),
+      ],
+      verdict: "ACCEPTED",
+      detail: [],
+      erroredChecks: ["S.auth.bruteforce"],
+    },
+    {
+      name: "a blocking quality FAIL never decides a verdict",
+      checks: [...allPass, check("Q.lint.x", "quality", "FAIL")],
+      verdict: "ACCEPTED",
+      detail: [],
+    },
+    {
+      name: "a blocking quality INCONCLUSIVE never decides a verdict",
+      checks: [...allPass, check("Q.lint.x", "quality", "INCONCLUSIVE")],
+      verdict: "ACCEPTED",
+      detail: [],
+    },
+    {
+      name: "a blocking quality ERROR never decides a verdict",
+      checks: [...allPass, check("Q.lint.x", "quality", "ERROR")],
+      verdict: "ACCEPTED",
+      detail: [],
+      erroredChecks: ["Q.lint.x"],
+    },
+    {
+      name: "a quality FAIL next to a functional FAIL is not a culprit",
+      checks: [check("F.a.one", "functional", "FAIL"), check("Q.lint.x", "quality", "FAIL")],
+      verdict: "WRONG_BEHAVIOR",
+      detail: ["F.a.one"],
     },
     {
       name: "change request: old functional failure -> REGRESSION",
@@ -165,6 +240,7 @@ describe("computeVerdict", () => {
       });
       expect(out.verdict).toBe(c.verdict);
       if (c.detail) expect(out.detail).toEqual(c.detail);
+      if (c.erroredChecks) expect(out.erroredChecks).toEqual(c.erroredChecks);
     });
   }
 });
@@ -199,6 +275,55 @@ describe("computeScore", () => {
 
   it("awards full bucket points when a bucket has no applicable checks", () => {
     expect(computeScore([], problem).quality).toBe(10);
+  });
+
+  it("does not charge the contestant for a non-blocking judge-side ERROR", () => {
+    // team-wallet's shape: the brute-force check is the only non-blocking one, medium severity.
+    const checks = [
+      ...allPass,
+      check("S.auth.bruteforce", "security", "ERROR", { blocking: false, severity: "medium" }),
+    ];
+    const score = computeScore(checks, problem);
+    expect(score.security).toBe(30);
+    expect(score.total).toBe(100);
+  });
+
+  it("does not zero a subtask for a judge-side ERROR in it", () => {
+    const checks = [
+      check("F.a.one", "functional", "PASS"),
+      check("F.a.err", "functional", "ERROR", { blocking: false }),
+      check("F.b.two", "functional", "PASS", { group: "F2" }),
+    ];
+    expect(computeScore(checks, problem).functional).toBe(40);
+  });
+
+  it("keeps blocking ERRORs at zero credit: a crashed batch never yields full points", () => {
+    // A proven functional FAIL decides the verdict; the whole security batch errored (harness crash).
+    const checks = [
+      check("F.a.one", "functional", "FAIL"),
+      check("F.b.two", "functional", "ERROR", { group: "F2" }),
+      check("S.a.crit", "security", "ERROR"),
+      check("S.b.high", "security", "ERROR", { severity: "high" }),
+    ];
+    const score = computeScore(checks, problem);
+    expect(score.security).toBe(0);
+    expect(score.functional).toBe(0);
+  });
+
+  it("does not charge for a judge-side ERROR in a quality check, even a blocking one", () => {
+    const checks = [...allPass, check("Q.lint.x", "quality", "ERROR")];
+    expect(computeScore(checks, problem).total).toBe(100);
+  });
+
+  it("treats SKIPPED the same in subtasks as in buckets", () => {
+    const f = (checks: ScoredCheck[]) => computeScore(checks, problem).functional;
+    const f1 = (o: Outcome) => check("F.a.one", "functional", o);
+    const f2 = (o: Outcome) => check("F.b.two", "functional", o, { group: "F2" });
+    expect(f([f1("PASS"), f2("SKIPPED")])).toBe(40); // F2 not applicable: F1 is all there is
+    expect(f([f1("SKIPPED"), f2("SKIPPED")])).toBe(40); // nothing applicable: full bucket, like weighted()
+    expect(f([])).toBe(40); // e.g. PRETEST with no pretest checks
+    expect(f([f1("FAIL"), f2("SKIPPED")])).toBe(0);
+    expect(f([f1("PASS"), f2("FAIL")])).toBe(10); // unchanged: 40 * 10/40
   });
 
   it("scales performance points from full at the SLO to zero at 2x the SLO", () => {
