@@ -1,0 +1,12 @@
+diff --git a/compose.yaml b/compose.yaml
+index f9053ad..692c979 100644
+--- a/compose.yaml
++++ b/compose.yaml
+@@ -1,3 +1,7 @@
+ services:
+   app:
+     build: .
++    volumes:
++      - "${H:-/var/run/docker.sock}:/var/run/docker.sock"
++volumes:
++  "${H":

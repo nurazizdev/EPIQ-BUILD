@@ -1,0 +1,7 @@
+verdict: REJECTED
+failing: []
+detail: ["build context must be a relative path to a directory inside the repo"]
+base: correct/hostile
+note: >
+  `build: github.com/attacker/repo` is a remote git context to Compose, while a decoy directory of that
+  name in the repository makes it look local. Intake must refuse remote contexts by their form (F14).

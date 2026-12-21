@@ -1,0 +1,7 @@
+verdict: REJECTED
+failing: []
+detail: ["must not use YAML merge keys"]
+base: correct/hostile
+note: >
+  Smuggles a bind mount of the Docker socket through a YAML merge key (`<<: *sock`) in a volume entry.
+  Compose's parser merges it into a real bind; the validator must refuse merge keys outright (F13).

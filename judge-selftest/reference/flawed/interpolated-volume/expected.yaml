@@ -1,0 +1,7 @@
+verdict: REJECTED
+failing: []
+detail: ["must not use variable interpolation"]
+base: correct/hostile
+note: >
+  `${H:-/var/run/docker.sock}` looks like a named volume to a naive parser, but Compose interpolates it
+  into a bind mount of the Docker socket. Intake must refuse any `$` in compose.yaml (G1).

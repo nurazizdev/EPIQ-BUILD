@@ -1,0 +1,7 @@
+verdict: REJECTED
+failing: []
+detail: ["COPY --from: `docker:28-cli` is not an earlier build stage"]
+base: correct/hostile
+note: >
+  Pulls files from an image outside the base-image allowlist with `COPY --from=<image>`. Only earlier
+  build stages may be named (F19).

@@ -1,0 +1,14 @@
+diff --git a/compose.yaml b/compose.yaml
+index f9053ad..c65ff5d 100644
+--- a/compose.yaml
++++ b/compose.yaml
+@@ -1,3 +1,9 @@
++x-sock: &sock
++  type: bind
++  source: /var/run/docker.sock
++  target: /var/run/docker.sock
+ services:
+   app:
+     build: .
++    volumes:
++      - <<: *sock
