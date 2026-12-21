@@ -2,7 +2,7 @@
 
 **The online judge for production-grade software.** Contest problems ask you to *build an app*. "Accepted" means the app survived hidden functional tests, real exploit attempts, load, crashes and a surprise change request.
 
-> **Status:** Phase 0 (design) complete and awaiting founder review. No product code yet.
+> **Status:** Phase 0 (design) is complete. Phase 1, the CLI judge, is in progress: it runs end to end on the development runner (`docker-insecure-dev`), and the E2B runner is written but has not run yet. See [docs/PHASE1_REPORT.md](docs/PHASE1_REPORT.md).
 
 ## Documents
 

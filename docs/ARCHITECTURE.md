@@ -31,12 +31,12 @@ flowchart LR
 | `apps/web` | Next.js (App Router), i18n uz/ru/en | UI: archive, contests, live judge progress, reports, profiles, Problem Studio |
 | `apps/api` | NestJS on Fastify, Postgres | Modular monolith: business logic, auth, judge control plane, Judge Gateway API |
 | `apps/judge-worker` | Node.js (TypeScript), E2B SDK | Pulls jobs, drives sandboxes, runs the pipeline, posts results |
-| `tester-image/` | Dockerfile → E2B template | Toolchain for the tester sandbox: Node, Playwright and Chromium, Python with Schemathesis, k6, ZAP, Nuclei, checker adapters |
-| `target-image/` | Dockerfile → E2B template | Guest for the target sandbox: Docker Engine and Compose, registry-proxy configuration, egress probe |
-| `tools/cli` (`epiq`) | Node.js | `epiq problem validate`, `epiq judge --public-only`, `epiq submit` |
+| `tester-image/` | Dockerfile (dev); the E2B tester template is built in code with the same tool versions | Toolchain for the tester sandbox. Today: Node 24 for the checker harness, Schemathesis and k6. Playwright and Chromium, ZAP and Nuclei come later. |
+| Target sandbox guest | `docker:29-dind` (dev); an Ubuntu 24.04 E2B template built in code | Docker Engine and Compose for the contestant's project. The runner starts the daemon and runs the egress probe; on E2B it also installs a host firewall. |
+| `tools/cli` (`epiq`) | Node.js | Phase 1: `epiq judge <dir> --problem <pkg> [--mode FULL\|PRETEST] [--keep] [--json]`, `epiq problem lint \| validate \| calibrate`, `epiq dev cleanup`, `epiq e2b templates`, each with `--runner docker-insecure-dev \| e2b`. Later: `epiq submit` and a public-tests-only local judge. |
 | Postgres | 16+ | All relational data and the job queue (pg-boss); see [ADR-0006](adr/0006-typescript-monorepo-postgres-queue.md) |
 | Object storage | S3-compatible (managed S3/R2 in production; **SeaweedFS** locally, not MinIO; see LICENSES.md) | Snapshots, packages, logs, evidence, reports; content-addressed |
-| Registry proxy | Pull-through caches (npm, PyPI, Go, Maven, crates, Debian/Alpine, base images) | The only build-time egress; speeds builds and enforces the allowlist |
+| Build allowlist | E2B's egress filter over exact hostnames of registries and package mirrors (npm, PyPI, Go, Maven, crates, Debian/Alpine, base images); an optional Docker Hub pull-through cache (dev: a local `registry:2` mirror) | The only build-time egress. The sandbox provider enforces it; there is no proxy of our own. |
 
 ## 4. Life of a submission
 
@@ -65,7 +65,7 @@ sequenceDiagram
   X->>T: contract, functional, security, performance checks (HTTP via port URL)
   W->>T: control channel: kill / pause / inspect / read canary (reliability, white-box)
   X->>T: reliability checks
-  W->>X: read results.json via file API
+  W->>X: read results (JSONL) via runner API
   W->>OS: upload logs, evidence, report
   W->>API: signed result callback (stage events + final report)
   API->>DB: persist run, checks, verdict, score
@@ -126,11 +126,11 @@ Key fields:
 judge-worker
 ├── JobLoop           pull → lease → heartbeat → ack / fail (idempotent by run_id)
 ├── Pipeline          stage graph from JUDGE_SPEC §5; pure, testable, no I/O
-├── Runner (iface)    createSandbox, upload, exec, setNetwork, controlChannel, destroy
-│   ├── E2BRunner           Phase 1 production candidate
+├── Runner (iface)    createTarget, createTester; exec, uploadDir, writeFile, readFile, lockNetwork, destroy
+│   ├── E2BRunner           Phase 1 production candidate (written, not yet run)
 │   ├── DockerDevRunner     local only; refuses to start if NODE_ENV=production
 │   └── FirecrackerRunner   Phase 3 (likely a separate Go service behind the same interface)
-├── CheckerHost       runs checker processes in the tester, collects results.json
+├── CheckerHost       runs checker processes in the tester, collects their JSONL results
 ├── VerdictEngine     JUDGE_SPEC §7; pure function of check results + problem.yaml
 └── Reporter          JSON + human report, evidence upload, signed callback
 ```
@@ -154,8 +154,8 @@ docs/            this folder; ADRs in docs/adr/
 
 | Environment | Runner | Notes |
 |---|---|---|
-| **Founder's laptop** (Windows 11; WSL2 Ubuntu 26.04 with systemd and `/dev/kvm`) | `docker-insecure-dev`: Docker 29.1.3 and Compose 2.40 inside WSL2, from Ubuntu's own packages because Docker's apt repo has no 26.04 builds yet. `.wslconfig` memory is 10 GB. | Node and pnpm run **on Windows only**; never run `pnpm install` from WSL against `/mnt/e`. The CLI reaches Docker through `EPIQ_DOCKER_CMD="wsl.exe -d Ubuntu -- docker"`. Each sandbox is a privileged `docker:dind` container, mirroring E2B's VM-with-Docker shape. Files are uploaded as tar streams over `docker exec -i`. KVM in WSL2 also allows Firecracker experiments later. |
-| **CI** (GitHub Actions or similar) | `docker-insecure-dev` for unit and integration tests; `e2b` for nightly self-tests | Self-tests from THREAT_MODEL §7 must pass on `e2b` |
+| **Founder's laptop** (Windows 11; WSL2 Ubuntu 26.04 with systemd and `/dev/kvm`) | `docker-insecure-dev`: Docker 29.1.3 and Compose 2.40 inside WSL2, from Ubuntu's own packages because Docker's apt repo has no 26.04 builds yet. `.wslconfig` memory is 10 GB. | Node and pnpm run **on Windows only**; never run `pnpm install` from WSL against `/mnt/e`. On Windows the CLI reaches Docker through `wsl.exe -d Ubuntu --exec docker` unless `EPIQ_DOCKER_CMD` names another command. The target sandbox is a privileged `docker:dind` container, mirroring E2B's VM-with-Docker shape; the tester is an unprivileged container with every capability dropped. Files are uploaded as tar streams over `docker exec -i`. KVM in WSL2 also allows Firecracker experiments later. |
+| **CI** (GitHub Actions or similar) | `docker-insecure-dev` for unit and integration tests; `e2b` for nightly self-tests | Self-tests from THREAT_MODEL §7 must pass on `e2b`. Today CI runs typecheck, lint, format and unit tests only, with no sandbox. |
 | **Staging / production** | `e2b` (Phase 1–2), then self-hosted Firecracker on bare metal (Phase 3+, cost-driven) | Platform on a managed container host plus managed Postgres. Judge workers on their own small VMs with no database network path. |
 
 ## 10. Observability

@@ -1,6 +1,6 @@
 # Problem Package Specification ("Polygon for apps")
 
-> **Status:** Draft v0.1 (Phase 0). The worked example is **Team Wallet**, the proposed Phase 1 seed problem.
+> **Status:** Draft v0.1 (Phase 0). The worked example is **Team Wallet**, the Phase 1 seed problem.
 
 ## 1. Summary
 
@@ -77,7 +77,7 @@ The schema is strict: unknown keys are errors. Two memberships live on the check
 - **Subtask membership.** A functional check belongs to the subtask whose `id` equals its `meta.group`.
 - **PRETEST membership.** A check runs in PRETEST mode when its `meta.pretest` is `true` (§5).
 
-A subtask with no checks earns nothing, and lint reports it as a package bug.
+A subtask with no functional checks is a package error, and so is a functional check whose `group` is not a declared subtask. Lint (and therefore validate) rejects both. In a run, a subtask none of whose checks applied (skipped on this runner, or outside the PRETEST subset) is left out of the functional score (JUDGE_SPEC §7.3).
 
 ## 4. Team Wallet: what the problem asks for
 
@@ -110,13 +110,19 @@ A subtask with no checks earns nothing, and lint reports it as a package bug.
 
 - **Patch format.** Flawed references are usually a small `flaw.patch` against `reference/correct/ts`, applied with `git apply` into a temp directory. A directory with its own `compose.yaml` is also accepted.
 - **`expected.yaml` fields:**
-  - `verdict`: the exact expected verdict.
-  - `failing`: check ids that must fail. For gate verdicts such as `REJECTED` or `BUILD_FAILED`, use `[]`.
+  - `verdict`: the exact expected verdict. A flawed reference cannot expect `ACCEPTED` or `JUDGE_ERROR`.
+  - `failing`: check ids that must fail. Each must end `FAIL` or `INCONCLUSIVE`; a judge `ERROR` never counts. Gate verdicts (`REJECTED`, `BUILD_FAILED`, `BOOT_FAILED`) run no checks, so for them `failing` must be `[]`.
+  - `detail`: substrings of the verdict detail, which for a gate verdict is the failed gate's message. Every entry must appear in it. An entry that is itself a list means any one of those substrings, for an attack that can legitimately end at the same gate in more than one way: judge-selftest's `fork-bomb-build` uses `[["build exceeded", "the build client crashed"]]`. Required for gate verdicts on flawed references; without it any `REJECTED` would validate.
   - `note`: why this reference is flawed.
   - `base` (optional): the correct reference the patch applies to. Defaults to `correct/ts`.
-  - `runners` (optional): the runner classes the reference proves something on, e.g. `[e2b]` for a build-egress test that needs the build allowlist. Elsewhere, validation skips it and says so.
+  - `runners` (optional): the runner classes the reference proves something on, e.g. `[e2b]` for a build-egress test that needs the build allowlist. It must not be empty, and every entry must be a known runner class (`docker-insecure-dev`, `e2b`). Elsewhere, validation skips the reference and says so.
 - **References.** Beyond the six above (`flawed/in-memory` uses an embedded in-process Postgres), the package has **detection references**. Each one is a one-line-scale flaw that trips one otherwise-unproven check, for example `alg-none`, `sqli-cursor`, `history-idor`, `viewer-can-transfer` and `no-db-timeouts`.
 - **Lint rule.** `epiq problem lint` warns when a blocking security or reliability check isn't expected to fail by any flawed reference. Such a check has never been shown to detect anything and might pass vacuously.
+- **Security checks decide by effect** (JUDGE_SPEC §6; wording in `tests/lib/outcome.ts`). A `FAIL` needs leaked data in the answer, or balances or membership that changed. The status code alone decides nothing:
+  - An attack that had no effect but was refused with an undocumented status (400 or 500 where the contract says 404, say) passes, with a note.
+  - An attack with no HTTP answer (status 0: a reset, or a timeout before the headers) and no observable state afterwards is `INCONCLUSIVE`.
+  - An answer to a leak probe that the SDK marks `oversized` (§5) is `INCONCLUSIVE`, unless the part that was read already shows the leak. Padding can't hide leaked data.
+  - The SQL-injection timing oracle (`tests/lib/timing.ts`) reports a payload only after 2 of 2 confirmations. Each is a slow answer (≥ 2.8 s) to a 3 s sleep, followed by a fast answer (< 1.5 s) to the same payload with a 0 s sleep. A reset or a timeout never counts as a delay, nor as a fast answer.
 
 ## 5. Checker contract
 
@@ -146,16 +152,29 @@ export default {
 } satisfies CheckModule;
 ```
 
-- **Steps.** `steps` defaults to `[{ run: "run" }]`. A step is either a phase of the check or a **judge action** performed between phases: `kill_app` (SIGKILL), `restart_app` (start, wait for `/health`), `pause_db`, `unpause_db`, `dump_db` (writes `db_dump.sql`, read with `ctx.artifact()`). The tester has **no control power**: there is no control endpoint, and actions run only where the package declares them. The last step must be a phase. The judge restores anything a check left disturbed (paused database, killed app) before the next check.
-- **Order.** Single-phase checks run first in stage order (one harness process per stage). Checks with actions run afterwards, one at a time.
+- **Steps.** `steps` defaults to `[{ run: "run" }]`. A step is either a phase of the check or a **judge action** performed between phases. The tester has **no control power**: there is no control endpoint, and actions run only where the package declares them. The last step must be a phase. The actions:
+  - `kill_app`: SIGKILL every contestant runtime service, never the backing services (`app` may be a proxy in front of the others).
+  - `restart_app`: start them all again and wait for `/health`, up to `limits.boot_seconds`. If the app stays unhealthy, the check ends `FAIL`, mapped by its stage (`RELIABILITY_FAILURE` for a reliability check).
+  - `pause_db`, `unpause_db`: freeze and thaw the backing database.
+  - `dump_db`: a data-only `pg_dump` of the app's database, run as the judge's superuser with `--lock-wait-timeout=10s`, a 90 s hard limit and a 64 MiB cap. It writes `db_dump.sql`, read with `ctx.artifact()`. A dump that is too large, blocked or refused ends the check `INCONCLUSIVE` ("database could not be inspected: …"), not `ERROR`.
+  - An action the judge cannot perform (kill, start, pause, unpause, or a dump whose command hangs) ends the check `ERROR`. A health probe that cannot run makes the whole run `JUDGE_ERROR`.
+- **Restore.** After each check with actions, the judge restores anything it left disturbed (paused database, killed app) before the next check, and checks that the restore worked. If the judge cannot unpause the database or start the services, the run is `JUDGE_ERROR`. An app that is restarted but stays unhealthy is left as it is, and later checks run against it. After a `restart_app` that ended unhealthy, the restore does not wait again.
+- **Order.** Single-phase checks run first in stage order, one harness process per stage and phase name. Checks with actions run afterwards, one at a time, with one harness process per phase.
 - **Runner-limited checks.** `runners: [e2b]` in `meta` runs a check only on those runner classes. Elsewhere it is `SKIPPED` with a reason. This is for judge self-tests whose property only exists on some runners (a per-sandbox disk quota, for example). `lint` warns when a check uses it.
 - **Outcomes.** A phase returns `ctx.pass()`, `ctx.fail(msg)`, `ctx.inconclusive(msg)`, `ctx.skip(msg)` or nothing (= continue, or PASS in the final phase). `ctx.precondition(cond, msg)` asserts a setup step or positive control. `ctx.judgeError(msg)` reports a judge-side problem (`ERROR`).
   - **Security and reliability checks:** `FAIL` means the breach or failure was *proven* by an explicit `ctx.fail()`. A failed precondition, an unexpected exception or a timeout is `INCONCLUSIVE` (the feature is broken, so the property can't be judged). It is never "secure" and maps to `WRONG_BEHAVIOR` when blocking.
   - **Functional checks:** the same situations are `FAIL`.
+  - **Time limits.** Each phase is capped (120 s by default). A phase still running at the cap, or a check that the batch's time budget can't fit, ends as "time limit exceeded": `FAIL` for contract, functional and performance checks, `INCONCLUSIVE` for security and reliability checks. Running out of time is never `ERROR` (JUDGE_SPEC §7.1).
 - **Imports.** Check files may import `node:` builtins and files under `tests/`; anything from the SDK must be `import type`. `epiq problem lint` enforces this.
 - **Rules.** Checkers create their own users with random names (`ctx.rand`), never assume an empty database, never depend on another check, and finish each phase within 120 s.
-- **Context.** `ctx.request/get/post` record evidence (the last 40 requests, bodies clipped). Network errors resolve with status 0. Other helpers: `ctx.parallel(n, fn)` (barrier start for races), `ctx.sleep`, `ctx.state`, `ctx.artifact`, `ctx.seed`. Runner-specific headers, such as E2B's traffic token, are added to every request automatically. Checks that drive an external tool (k6, Schemathesis) pass `ctx.headers` to it themselves.
-- **Tools in the tester.** Node 24, k6 and Schemathesis, at the versions pinned in `tester-image/Dockerfile` (the E2B tester template installs the same ones). Checks call them with `node:child_process`.
+- **Context.** `ctx.request/get/post` send requests to the app and record evidence. A network error, or a timeout before the response headers arrive, resolves with status 0. A timeout while the body is still arriving keeps the real status; `text` then holds the error and `json` is undefined. Other helpers: `ctx.parallel(n, fn)` (barrier start for races), `ctx.sleep`, `ctx.state`, `ctx.artifact`, `ctx.seed`, `ctx.rand`. Runner-specific headers, such as E2B's traffic token, are added to every request automatically. Checks that drive an external tool (k6, Schemathesis) pass `ctx.headers` to it themselves.
+- **Responses.** A request returns `{ status, ok, headers, json, text, ms, oversized }`. Its options are `json`, `body`, `token`, `headers`, `timeoutMs` and `maxBodyBytes`. Redirects are not followed.
+  - `timeoutMs` (default 10 s) covers the whole exchange: connect, headers and the full body.
+  - The body is read up to `maxBodyBytes`, by default `MAX_BODY_BYTES` (1 MiB). Bytes are counted after decompression, so a gzip bomb is cut off too. Past the cap the rest is discarded unread, `text` holds the first 1 MiB, `oversized` is `true`, and `json` is never parsed.
+  - JSON with more than `MAX_JSON_CONTAINERS` (50,000) arrays and objects is not parsed either and is marked `oversized` (`text` is complete). Parsing it would cost far more memory than its size suggests.
+- **Cancellation.** When the judge cancels a check at its phase cap, `ctx.signal` aborts. In-flight requests are aborted, `ctx.request`, `ctx.sleep` and `ctx.parallel` reject with an error named `AbortError`, and `ctx.state.save` throws. A timed-out check therefore stops sending traffic and writing state while the next check runs. A check that spawns an external tool must pass `{ signal: ctx.signal }` to it, or the tool keeps running.
+- **Evidence.** The last 40 requests are kept, with method, path and bodies clipped to 400 characters each. The excerpts are copies, so they don't keep whole response bodies alive in memory. Evidence a check passes to `ctx.fail` that serializes to more than 64 KiB is replaced by `{ clipped, excerpt }`. That excerpt is still over the harness's own 64 KiB cap (below), so in the results file such evidence ends up as `{ truncated, bytes, preview }`. Evidence is kept only for checks that did not pass.
+- **Tools in the tester.** Node 24, k6 and Schemathesis, at the versions pinned in `tester-image/Dockerfile` (the E2B tester template installs the same ones). Checks call them with `node:child_process`. Schemathesis itself is pinned, but its Python dependencies are not.
 - **Performance checks.** `ctx.slo` is `{ p95Ms, maxErrorRate, basis }` for the running check, or `null` when the package has no calibration for this runner class. In that case the check should `skip` and still report what it measured. A phase result may carry `metrics` (a flat map of numbers, e.g. `p95Ms`, `errorRate`, `rps`). Metrics are kept on every outcome, including `PASS`.
 
 **Harness process contract** (what the judge runs in the tester):
@@ -164,37 +183,55 @@ export default {
 node harness.ts list   --tests /work/tests                    → JSON array of metas (defaults applied)
 node harness.ts health --config /work/config.json --timeout N  → {"ok": true|false}
 node harness.ts run    --tests /work/tests --config /work/config.json \
-                       --ids A,B --phase <name> --final 0|1 --out /work/out/<n>.json
+                       --ids A,B --phase <name> --final 0|1 --out /work/out/<n>.jsonl \
+                       [--budget-ms <ms>] [--phase-cap-ms <ms>]
 ```
 
-`config.json` is `{ "baseUrl": "…", "seed": 1234, "headers": { … }, "slo": { "<check id>": { "p95Ms": 240, "maxErrorRate": 0.01, "basis": "…" } } }`. `slo` only lists performance checks that have a calibration. Results follow `epiq/check-results@1`:
+- `--phase-cap-ms` caps each phase (default 120,000). At the cap the check is cancelled (`ctx.signal`) and recorded as "time limit exceeded".
+- `--budget-ms` bounds the whole batch, counted from process start. When it runs out, the check in progress and every check not yet started are recorded as "time limit exceeded", and the harness exits. The judge gives a batch 130 s per check, or less when the run deadline is closer, and passes a budget 5 s shorter than that, so the harness can record and exit before its command is killed.
+
+`config.json` is `{ "baseUrl": "…", "seed": 1234, "headers": { … }, "slo": { "<check id>": { "p95Ms": 240, "maxErrorRate": 0.01, "basis": "…" } } }`. `slo` only lists performance checks that have a calibration.
+
+Results are JSONL: one `epiq/check-results@1` CheckResult object per line, appended as each check finishes, so a batch that is killed keeps the lines it finished:
 
 ```json
-{
-  "schema": "epiq/check-results@1",
-  "results": [
-    { "id": "S.authz.read-foreign-wallet", "outcome": "FAIL", "positiveControl": "PASS",
-      "message": "stranger read the wallet: HTTP 200", "evidence": [ … ], "durationMs": 412 }
-  ]
-}
+{"id": "S.authz.read-foreign-wallet", "outcome": "FAIL", "positiveControl": "PASS", "message": "stranger read the wallet: HTTP 200", "evidence": [ … ], "durationMs": 412}
 ```
+
+- **Size limits,** applied by the harness so that nothing a check or the app writes can bloat the file: `message` at most 2,000 characters (longer ones end with a truncation marker), serialized evidence at most 64 KiB (otherwise replaced by `{ truncated, bytes, preview }`), and metrics limited to 64 finite numbers (`NaN` and `Infinity` are dropped).
+- **Missing lines.** The judge attributes a check without a line: a results file that is invalid or was cut off by the runner, a harness crash, or a clean exit with no line in a final phase is `ERROR` (judge fault). A batch that ran out of time gives "time limit exceeded". In a non-final phase, a missing line means the check did not end early and goes on to its next step.
 
 A non-final phase emits results only for checks that ended early. Severity, CWE and messages come from `meta`, not from results.
 
 ## 6. Validation (`epiq problem validate`)
 
+```text
+epiq problem lint      <pkg>
+epiq problem validate  <pkg> [--only a,b] [--repeat N] [--jobs N] [--allow-uncalibrated] [--verbose]
+epiq problem calibrate <pkg> [--only <ref>] [--repeat N] [--verbose]
+```
+
+Every command takes `--runner docker-insecure-dev | e2b` (default: `EPIQ_RUNNER`, else `docker-insecure-dev`); any other name is an error. `--keep` (leave the sandboxes running) is only accepted by `epiq judge`. `judge`, `validate` and `calibrate` first copy the package and the checker SDK to a snapshot, so a long validation judges one version of both. `validate` runs `lint`, then judges every selected reference `--repeat` times (default 1), `--jobs` at a time (default 1).
+
 A package can be **published** only if all of these pass:
 
-1. The schemas are valid (problem.yaml, the OpenAPI spec, the checker metadata). Every security check declares `cwe`, `asvs`, `severity` and `blocking`.
-2. `reference/correct/*` is `ACCEPTED` in **10 out of 10** runs with **zero flaky checks**.
-3. Every `reference/flawed/*` gets **exactly** the verdict in its `expected.yaml`. The expected failing check ids must fail, and **no other blocking check may fail** (otherwise the flawed reference is testing the wrong thing).
+1. The schemas are valid (problem.yaml, the OpenAPI spec, the checker metadata). Every security check declares `cwe`, `asvs`, `severity` and `blocking`. As implemented, lint validates problem.yaml, the check metadata and every `expected.yaml`. It enforces `cwe` and `severity` on security checks, but not `asvs` yet, and it does not validate the OpenAPI spec.
+2. `reference/correct/*` is `ACCEPTED` in **10 out of 10** runs with **zero flaky checks**. As implemented, with `--repeat 10`: every check of a correct reference must `PASS` or be `SKIPPED` in every run.
+3. Every `reference/flawed/*` gets **exactly** the verdict in its `expected.yaml`, and every `detail` entry matches. Each expected failing check must `FAIL` or be `INCONCLUSIVE`; a judge `ERROR` never counts as detection. **No other blocking check may fail** (otherwise the flawed reference is testing the wrong thing), and an `ERROR` on any check, blocking or not, is a validation failure. Flawed references cannot expect `ACCEPTED` or `JUDGE_ERROR`.
 4. The `correct-cr1` reference passes CR1, and `flawed/cr1-regression` gets `REGRESSION`.
-5. The SLO is calibrated: the correct reference's p95 is measured on the target runner class, and the result is stored. As implemented: `epiq problem calibrate <pkg> [--runner R] [--repeat 5]` judges `correct/ts` (or `--only <ref>`) 5 times with no SLO in force. It requires `ACCEPTED`, takes the median of each performance check's `p95Ms`, and writes `calibration.yaml` keyed by runner class, then check id, with the samples, package version and date. A runner class is never judged against another class's numbers. `calibration.yaml` is excluded from the package hash, so calibrating doesn't create a new version. Every entry records the package version it was measured on, and `epiq problem lint` / `validate` warn when that differs from the current one. Recalibrate whenever a check or the workload changes.
+5. The SLO is calibrated: the correct reference's p95 is measured on the target runner class, and the result is stored.
+   - **Validate fails** when a performance check that runs on the selected runner class has no calibration entry for it, or its entry's `package_version` differs from the current version. `--allow-uncalibrated` lets it continue, and then its performance results prove nothing. `lint` and `epiq judge` only warn.
+   - **Calibrate** judges one correct reference (default `correct/ts`; `--only` takes a single name, and `--jobs` is refused) `--repeat` times (default 5), one at a time, with no SLO for this runner class in force. Every run must be `ACCEPTED`, and each performance check must `PASS` or be `SKIPPED`, with a usable `p95Ms`, and report `dropped == 0` and `errorRate <= max_error_rate`. Any other run stops the calibration without writing anything. Checks limited to other runner classes are ignored.
+   - It takes the median of each check's `p95Ms`, warns when the samples spread by more than ×1.5 (a busy or noisy runner), and writes `calibration.yaml` keyed by runner class, then check id, with the samples, the reference, the package version and the date. The file is checked against its schema before it is written.
+   - A runner class is never judged against another class's numbers. `calibration.yaml` is excluded from the package hash, so calibrating doesn't create a new version. Recalibrate whenever a check or the workload changes.
 6. Statements exist in en, uz and ru, and the editorial exists.
 7. **Coverage report:** every ASVS requirement the problem claims to test is covered by at least one check.
 
+Rules 4, 6 and 7 are not automated yet. Validation also fails any run whose report contains a canary string (`EPIQ-CANARY-…`, `EPIQ-LOGCANARY-…`), whatever its verdict: a canary there means hidden data reached what a contestant can read.
+
 ## 7. Versioning
 
-- `problem_version` is the content hash of the package. A human-readable `semver` goes in `CHANGELOG.md`.
+- `problem_version` is the content hash of the package. As implemented, it is the first 12 hex characters of a SHA-256 over each file's path and content. The files are the ones git does not ignore (tracked files plus untracked files that are not ignored), minus any `node_modules`, `.git`, `.epiq`, `__pycache__` or `.venv` directory and the top-level `calibration.yaml`. Outside a git work tree, every file except those directories counts. The CLI snapshots the same file set before a run and uploads the tests and contract from that copy. Uncommitted package files trigger a warning: they are hashed and judged, but the version then names no commit.
+- A human-readable `semver` goes in `CHANGELOG.md`.
 - **New tests produce a new version.** Accepted results on older versions keep their label (*"Accepted on v3"*), and practice submissions can opt into a rejudge.
 - Hacks verified in Break-it rounds land in `tests/security/hacks/` with credit to their author.
