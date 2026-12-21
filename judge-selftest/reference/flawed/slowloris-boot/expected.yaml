@@ -1,5 +1,6 @@
 verdict: BOOT_FAILED
 failing: []
+detail: ["GET /health did not return 200 within"]
 base: correct/hostile
 note: >
   Accepts connections on /health but never answers. Boot must fail at the boot limit instead of hanging.

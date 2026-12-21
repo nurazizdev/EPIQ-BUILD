@@ -16,6 +16,7 @@ import {
   type GateResult,
   type ProblemConfig,
   type Report,
+  type ReportProvenance,
   type Runner,
   type Sandbox,
   type ScoredCheck,
@@ -72,6 +73,8 @@ export interface JudgeRequest {
   keepSandboxes?: boolean;
   /** Tests only: the clocks behind the run deadline and host suspension detection. */
   clock?: HostClock;
+  /** Checker SDK hash and tester image identity, copied into the report (JUDGE_SPEC §10). */
+  provenance?: ReportProvenance;
 }
 
 export interface JudgeOutcome {
@@ -177,6 +180,7 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
         totalMs: Math.round(mono() - t0),
         hostStall,
       },
+      ...(req.provenance ? { provenance: req.provenance } : {}),
     };
     return { report, debug };
   };
