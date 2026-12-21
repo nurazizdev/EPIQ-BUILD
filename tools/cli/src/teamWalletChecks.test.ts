@@ -168,8 +168,13 @@ describe("judgeRace", () => {
     expect(v.violation).toBeUndefined();
     expect(v.note).toMatch(/19 of 20 got a 5xx/);
   });
-  it("money moved while every answer was a refusal: violation", () => {
-    expect(judgeRace(n(500, 20), "0.00", "100.00", "100.00").violation).toMatch(/pay twice/);
+  it("money moved while every answer was a 4xx refusal: violation", () => {
+    expect(judgeRace(n(409, 20), "0.00", "100.00", "100.00").violation).toMatch(/pay twice/);
+  });
+  it("money moved once while every answer was a 5xx: not a double spend, noted", () => {
+    const v = judgeRace(n(500, 20), "0.00", "100.00", "100.00");
+    expect(v.violation).toBeUndefined();
+    expect(v.note).toMatch(/20 of 20 got a 5xx/);
   });
   it("money moved and the winner's answer was lost: fine", () => {
     expect(judgeRace([0, ...n(422, 19)], "0.00", "100.00", "100.00").violation).toBeUndefined();

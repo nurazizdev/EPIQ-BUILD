@@ -6,7 +6,7 @@
  * - money created or destroyed (source + sink differ from the funded amount), or a negative balance;
  * - more than one transfer of the full balance confirmed with 201;
  * - a 201 for a transfer that never moved money;
- * - money moved although every request got a definite refusal, so a client would retry and pay twice.
+ * - money moved although every request got a definite refusal (4xx), so a client would retry and pay twice.
  * Refusals (409, 422, 5xx) and lost answers are not violations by themselves: they are notes.
  */
 export interface RaceVerdict {
@@ -35,7 +35,6 @@ export function judgeRace(
     return { unreadable: `balances ${src} -> ${dst} are not money strings`, moved: false };
   const n = statuses.length;
   const confirmed = statuses.filter((c) => c === 201).length;
-  const unanswered = statuses.filter((c) => c === 0).length;
   const failed = statuses.filter((c) => c >= 500 || c === 0).length;
   const seen = `${confirmed} of ${n} parallel transfers confirmed; balances ${src} -> ${dst}`;
 
@@ -52,9 +51,11 @@ export function judgeRace(
   if (d !== 0 && d !== f) return { violation: `${seen}: only part of a transfer moved`, moved: true };
   const moved = d === f;
   if (confirmed === 1 && !moved) return { violation: `${seen}: a confirmed transfer moved no money`, moved };
-  if (confirmed === 0 && moved && unanswered === 0) {
+  // Only a definite refusal (4xx) tells a client "this did not happen, try again with a new key". A 5xx or
+  // a lost answer leaves the outcome open; the client retries with the same key and idempotency covers it.
+  if (confirmed === 0 && moved && failed === 0) {
     return {
-      violation: `${seen}: money moved although every request was refused, so a client would retry and pay twice`,
+      violation: `${seen}: money moved although every request was refused with a 4xx, so a client would retry and pay twice`,
       moved,
     };
   }

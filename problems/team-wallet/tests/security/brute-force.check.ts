@@ -2,6 +2,9 @@ import type { CheckModule } from "../../../../packages/checker-sdk/src/index.ts"
 import { newUser } from "../lib/api.ts";
 import { refusedNote, unansweredNote } from "../lib/outcome.ts";
 
+/** Seconds the 10 failures may take so that all of them are surely still inside the 60 s window. */
+const WINDOW_MARGIN_S = 50;
+
 export default {
   meta: {
     id: "S.auth.brute-force-limit",
@@ -18,6 +21,7 @@ export default {
     async run(ctx) {
       const user = await newUser(ctx, "target");
       const statuses: number[] = [];
+      const firstFailure = Date.now();
       for (let i = 0; i < 10; i++) {
         statuses.push(
           (await ctx.post("/auth/login", { username: user.username, password: `wrong-${i}-pw` })).status,
@@ -26,6 +30,15 @@ export default {
       // Positive control: the first failures are plain 401s, so login works and rejects bad passwords.
       ctx.precondition(statuses[0] === 401, `a wrong password got HTTP ${statuses[0]}, expected 401`);
 
+      // The rule is "10 failures within 60 s". If the app's logins are so slow that the first failure is
+      // about to leave the window, a 401 for the 11th guess would be correct, not a missing limit. A correct
+      // app takes well under a second for all 10 (a slow hash is ~100-300 ms each), so 50 s is a wide margin.
+      const elapsedS = (Date.now() - firstFailure) / 1000;
+      if (elapsedS > WINDOW_MARGIN_S) {
+        return ctx.inconclusive(
+          `the 10 failed logins took ${Math.round(elapsedS)} s, too close to the 60 s window to judge the limit`,
+        );
+      }
       const guess11 = await ctx.post("/auth/login", { username: user.username, password: "wrong-again-pw" });
       const right = await ctx.post("/auth/login", { username: user.username, password: user.password });
       // The guessing works if the app still evaluates passwords: a 401 says "wrong password" (so the 11th

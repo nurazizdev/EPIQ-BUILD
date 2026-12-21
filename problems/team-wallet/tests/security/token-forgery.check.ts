@@ -37,16 +37,19 @@ export default {
         "original alg, empty signature": unsigned(jwt.header, forgedClaims),
       };
       // Judged by the data in the answer: the victim's balance or wallet name is proof the token worked.
+      // Every variant is tried before deciding: one that got no answer must not hide another that works.
       const notes: string[] = [];
+      let unanswered: string | null = null;
       for (const [name, token] of Object.entries(attempts)) {
         const r = await ctx.get(`/wallets/${wallet.id}`, { token });
         if (r.text.includes("55.55") || r.text.includes("victim-main")) {
           return ctx.fail(`a forged token (${name}) let Eve read the victim's wallet: HTTP ${r.status}`);
         }
-        if (r.status === 0) return ctx.inconclusive(unansweredNote(`a forged token (${name})`, r));
-        if (r.status !== 401 && r.status !== 403 && r.status !== 404)
+        if (r.status === 0) unanswered ??= unansweredNote(`a forged token (${name})`, r);
+        else if (r.status !== 401 && r.status !== 403 && r.status !== 404)
           notes.push(refusedNote(`a forged token (${name})`, r.status, "401"));
       }
+      if (unanswered) return ctx.inconclusive(unanswered);
       if (notes.length > 0) return ctx.pass(notes.join("; "));
     },
   },
