@@ -53,14 +53,14 @@ Together these could roughly halve pretest cost.
 
 ### 2a. Measured in Phase 1 (docker-insecure-dev), 2026-12-19
 
-Team Wallet, FULL mode, 23 checks. Source: 117 successful runs saved under `.epiq/runs/`, some of them run two at a time on one WSL2 machine (10 GB).
+Team Wallet, FULL mode, the 23-check package (before stages 3a and 5a). Source: all 295 runs of that package saved under `.epiq/runs/` with every gate passed and no `JUDGE_ERROR`, some of them run two at a time on one WSL2 machine (10 GB). Earlier development runs with 6 or 9 checks are excluded.
 
 | Phase | p50 | p95 | max |
 |---|---|---|---|
-| Build (`npm ci` inside `docker build`; base images from the local registry mirror) | 9.1 s | 13.2 s | 15.4 s |
-| Boot (postgres healthy, then the app's `/health`) | 5.3 s | 7.9 s | 12.6 s |
-| All checks (functional, security, reliability) | 20.1 s | 23.4 s | 30.0 s |
-| **Total wall time**, including sandbox creation, upload and network lock | **44.5 s** | **51.0 s** | **70.8 s** |
+| Build (`npm ci` inside `docker build`; base images from the local registry mirror) | 8.4 s | 11.5 s | 16.6 s |
+| Boot (postgres healthy, then the app's `/health`) | 5.0 s | 7.6 s | 10.4 s |
+| All checks (functional, security, reliability; sum of check durations) | 21.0 s | 26.2 s | 30.0 s |
+| **Total wall time**, including sandbox creation, upload and network lock | **45.7 s** | **53.7 s** | **60.5 s** |
 
 **With stages 3a and 5a (25 checks), 2026-12-19, late.** Contract fuzzing is time-boxed at 30 s, and the k6 load test runs 20 s at 100 requests/s plus setup. Measured on the same machine, one run at a time, correct references:
 
@@ -73,7 +73,7 @@ Team Wallet, FULL mode, 23 checks. Source: 117 successful runs saved under `.epi
 
 At one run at a time, a 21-reference package takes about 40 minutes per validation round. A 10× validation is about 7 hours, an argument for parallel E2B sandboxes in Phase 2.
 
-**E2B projection (not yet measured).** Assume both sandboxes live about 2.5 minutes **for the 23-check judge, or about 3.5 minutes with stages 3a and 5a (≈ $0.02 per run)**. That allows for cold sandbox starts and pulls through the build allowlist instead of a local mirror. Two sandboxes at 2 vCPU / 4 GiB then cost **about $0.014 per run**. The §2 table assumes ~$0.067 because it includes DAST, load tests and static analysis, which Phase 1 doesn't run yet. The E2B spike (`spikes/e2b`) measures the real cold-start and build times; this section gets replaced with measured E2B numbers once it runs.
+**E2B projection (not yet measured).** Assume both sandboxes live about 2.5 minutes **for the 23-check judge, or about 3.5 minutes with stages 3a and 5a (≈ $0.02 per run)**. That allows for cold sandbox starts and pulls through the build allowlist instead of a local mirror. Two sandboxes at 2 vCPU / 4 GiB then cost **about $0.014 per run**. The §2 table assumes ~$0.067 because it includes DAST and static analysis, which Phase 1 doesn't run yet. The E2B spike (`spikes/e2b`) measures the real cold-start and build times; this section gets replaced with measured E2B numbers once it runs.
 
 ## 3. LLM review (Phase 3)
 

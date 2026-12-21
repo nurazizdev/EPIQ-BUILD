@@ -80,10 +80,12 @@ develop against what the judge provides.
 | Security | 30 | Weighted by severity: critical 10, high 6, medium 3, low 1 |
 | Reliability | 15 | Concurrency, idempotency, durability, failure handling |
 | Performance | 5 | 100 requests per second for 20 seconds: balance reads, transfers, history pages and logins. Requests keep arriving at that rate whether or not earlier ones have finished. p95 latency of everything except logins must stay under max(200 ms, 3 × the reference solution's p95 on the same hardware), and fewer than 1% of all requests may fail. Requests your app can't keep up with count as failed. Logins are left out of the p95 because their speed depends on how strong your password hashing is, but they must not slow everything else down. Exceeding either gives `PERFORMANCE_LIMIT_EXCEEDED`. Points fall linearly from 5 at the latency limit to 0 at twice the limit. |
-| Quality | 10 | Static analysis, dependency vulnerabilities, secrets in the repository |
+| Quality | 10 | **Not judged yet: every submission currently gets all 10 points.** Planned: static analysis, dependency vulnerabilities and secrets in the repository. |
 
-**Run the contract check yourself.** Install [Schemathesis](https://schemathesis.io) 4.36, start your app,
-register a user, create two wallets and log in. Then run exactly what the judge runs:
+**Run the contract check yourself.** Install [Schemathesis](https://schemathesis.io) exactly
+(`pip install schemathesis==4.36.4`) and start your app. Then set up what the judge sets up: register a
+user, log in, create two wallets, and deposit `1000.00` into the first one (with an `Idempotency-Key`).
+List the funded wallet first in `EPIQ_WALLETS`, and run what the judge runs:
 
 ```sh
 SCHEMATHESIS_HOOKS=contract/schemathesis_hooks.py EPIQ_WALLETS=<wallet-id>,<wallet-id> \

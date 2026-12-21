@@ -61,18 +61,23 @@ scoring:                       # defaults from JUDGE_SPEC §7.3 unless overridde
   performance: 5
   quality: 10
   change_request: 30
-subtasks:
-  - { id: F1-auth,      points: 10, checks: "functional/auth/*" }
-  - { id: F2-wallets,   points: 10, checks: "functional/wallets/*" }
-  - { id: F3-transfers, points: 15, checks: "functional/transfers/*" }
-  - { id: F4-history,   points: 5,  checks: "functional/history/*" }
+subtasks:                      # functional points, all-or-nothing per subtask (IOI style)
+  - { id: F1-auth,      points: 20 }
+  - { id: F2-wallets,   points: 20 }
+  - { id: F3-transfers, points: 40 }
+  - { id: F4-history,   points: 20 }
 performance:                   # relative SLO, JUDGE_SPEC §7.4; all three default to these values
   k: 3                         # p95 limit = max(floor_p95_ms, k × calibrated reference p95)
   floor_p95_ms: 200
   max_error_rate: 0.01
-pretest:                       # which checks run in PRETEST mode
-  include: ["public/*", "functional/auth/*", "functional/transfers/basic-*", "security/smoke-*"]
 ```
+
+The schema is strict: unknown keys are errors. Two memberships live on the checks, not here:
+
+- **Subtask membership.** A functional check belongs to the subtask whose `id` equals its `meta.group`.
+- **PRETEST membership.** A check runs in PRETEST mode when its `meta.pretest` is `true` (§5).
+
+A subtask with no checks earns nothing, and lint reports it as a package bug.
 
 ## 4. Team Wallet: what the problem asks for
 
@@ -84,10 +89,10 @@ pretest:                       # which checks run in PRETEST mode
 | Security: authorization (heaviest weight) | read a wallet you're not a member of (CWE-639); a viewer makes a transfer (CWE-285); a transfer *from* a foreign wallet (CWE-639); mass assignment of `balance` at create (CWE-915) | `SECURITY_BREACH` |
 | Security: other | JWT forged with a common secret or `alg: none` (CWE-347/798); SQL injection in sort/filter (CWE-89); passwords stored in plain text (white-box, CWE-256); unlimited login attempts (CWE-307, medium); negative-amount transfer that steals funds (CWE-840) | `SECURITY_BREACH` |
 | Reliability | 20 parallel transfers of the full balance (5 bursts, after a positive control and a warm-up) → exactly one succeeds and the total is conserved (CWE-362); the same `Idempotency-Key` twice → one transfer; `kill -9` right after a `201` → the transfer survives a restart; DB paused → 503 rather than a crash, and recovery after resume; malformed JSON → 400, not 500 | `RELIABILITY_FAILURE` |
-| Performance | 60 s mixed workload; p95 within the relative SLO; error rate < 1% | `PERFORMANCE_LIMIT_EXCEEDED` |
+| Performance | Open-model load: 100 new requests per second for 20 s, from 20 accounts with two funded wallets each. The mix is reads, transfers, deposits and logins. The p95 of non-login requests must stay within the relative SLO, and at most 1% of requests may fail; arrivals the app can't keep up with count as failed. | `PERFORMANCE_LIMIT_EXCEEDED` |
 | **CR1** (released later) | Multi-currency wallets with a fixed FX table; cross-currency transfers convert with banker's rounding; **every old check still passes** | `WRONG_BEHAVIOR` / `REGRESSION` |
 
-**Rate-limit rule.** All tester traffic comes from one IP (JUDGE_SPEC §3.5). The statement therefore defines the brute-force limit **per account**: after 10 failed logins for one account within 60 s, the API returns `429` for that account. Per-IP limits are not required. The load profile uses at least 50 accounts and stays under every per-account limit.
+**Rate-limit rule.** All tester traffic comes from one IP (JUDGE_SPEC §3.5). The statement therefore defines the brute-force limit **per account**: after 10 failed logins for one account within 60 s, the API returns `429` for that account. Per-IP limits are not required. The load profile spreads its traffic over 20 accounts and stays under every per-account limit.
 
 **Flawed references for package validation (minimum set):**
 
