@@ -8,9 +8,15 @@
  */
 
 export interface ExecOptions {
+  /**
+   * Wall-clock limit. When it expires the command is killed INSIDE the sandbox (killing only a local
+   * client would leave it running there) and the result has timedOut: true.
+   */
   timeoutMs?: number;
   /** Bytes or text written to the command's stdin. */
   stdin?: string | Uint8Array;
+  /** Capture limit per stream, in bytes (default 8 MiB). Output beyond it is dropped and `truncated` set. */
+  maxOutput?: number;
 }
 
 export interface ExecResult {

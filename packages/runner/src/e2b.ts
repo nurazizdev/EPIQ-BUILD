@@ -76,10 +76,11 @@ class E2BBox implements Sandbox {
     let stdout = "";
     let stderr = "";
     let truncated = false;
+    const max = opts.maxOutput ?? MAX_OUTPUT;
     const append = (buf: string, data: string) => {
-      if (buf.length + data.length <= MAX_OUTPUT) return buf + data;
+      if (buf.length + data.length <= max) return buf + data;
       truncated = true;
-      return buf + data.slice(0, Math.max(0, MAX_OUTPUT - buf.length));
+      return buf + data.slice(0, Math.max(0, max - buf.length));
     };
     const result = (exitCode: number, timedOut: boolean): ExecResult => ({
       exitCode,

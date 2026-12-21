@@ -59,8 +59,8 @@ export type SubmissionMode = z.infer<typeof SubmissionMode>;
 
 /** Actions the judge performs *between* checker phases. The tester itself has no control power. */
 export const ControlAction = z.enum([
-  "kill_app", // SIGKILL the `app` service
-  "restart_app", // start `app` again and wait for /health
+  "kill_app", // SIGKILL every contestant runtime service (never the backing services)
+  "restart_app", // start those services again and wait for /health
   "pause_db", // freeze the backing database
   "unpause_db",
   "dump_db", // dump backing database contents into the check's state dir (white-box checks)

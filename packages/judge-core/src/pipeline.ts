@@ -31,8 +31,17 @@ import {
 } from "./composeProfile.ts";
 import { collectBatchResults, errorResult, timeLimitResult } from "./harnessResults.ts";
 import { hostSuspended, suspensionMessage, watchHostSuspend, type HostClock } from "./hostSuspend.ts";
+import { tail } from "./excerpt.ts";
 import { checkManifest, type SubmissionManifest } from "./intake.ts";
-import { POSTGRES_SERVICE, buildOverlay } from "./overlay.ts";
+import {
+  APP_DATABASE,
+  POSTGRES_IMAGE,
+  POSTGRES_SERVICE,
+  POSTGRES_SUPERUSER,
+  appRoleCommand,
+  buildOverlay,
+  dumpCommand,
+} from "./overlay.ts";
 import { computeSlos } from "./slo.ts";
 import { ZERO_SCORE, computeVerdict, type VerdictOutput } from "./verdict.ts";
 import { JUDGE_VERSION } from "./version.ts";
@@ -68,7 +77,13 @@ export interface JudgeRequest {
 export interface JudgeOutcome {
   report: Report;
   /** Build output / app logs for package authors and local runs. Never shown to contestants during contests. */
-  debug: { buildLog?: string; appLogs?: string; error?: string };
+  debug: {
+    buildLog?: string;
+    appLogs?: string;
+    error?: string;
+    /** Sandboxes or networks that could not be destroyed (they may have leaked). */
+    cleanupError?: string;
+  };
 }
 
 const STAGE_ORDER: readonly CheckStage[] = [
@@ -84,7 +99,15 @@ const HARNESS = ["node", "--disable-warning=ExperimentalWarning", "/work/sdk/har
 const PHASE_BUDGET_MS = 130_000;
 /** The harness stops itself this long before its exec timeout, so it can record and exit cleanly. */
 const HARNESS_GRACE_MS = 5_000;
-const POSTGRES_IMAGE = "postgres:16-alpine";
+/** dump_db: honest apps stay far below this even after fuzzing and the load test (JUDGE_SPEC §5.4). */
+const DUMP_MAX_BYTES = 64 * 1024 * 1024;
+const DUMP_SECONDS = 90;
+/**
+ * Every compose call in the target names this judge-owned, empty env file. Without --env-file, compose
+ * reads the project directory's .env, which is the submission's: it could set COMPOSE_PROFILES,
+ * COMPOSE_FILE and other COMPOSE_* options, or feed ${...} interpolation in compose.yaml.
+ */
+const COMPOSE_ENV_FILE = "/work/epiq.compose.env";
 
 /** Files never uploaded from a submission (dev runner; production intake has its own rules). */
 export function defaultSubmissionIgnore(rel: string): boolean {
@@ -96,6 +119,8 @@ export function newRunId(): string {
 }
 
 class JudgeError extends Error {}
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
   const runId = req.runId ?? newRunId();
@@ -184,6 +209,7 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     await tgt.uploadDir(req.submission.dir, "/work/src", { ignore: defaultSubmissionIgnore });
     const overlay = buildOverlay({ analysis, services: req.problem.services, publicBaseUrl: tgt.appUrl });
     await tgt.writeFile("/work/epiq.overlay.yaml", overlay.yaml);
+    await tgt.writeFile(COMPOSE_ENV_FILE, "# judge-owned and intentionally empty\n");
     const compose = (...args: string[]) => [
       "docker",
       "compose",
@@ -191,6 +217,8 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
       "sub",
       "--project-directory",
       "/work/src",
+      "--env-file",
+      COMPOSE_ENV_FILE,
       "-f",
       `/work/src/${intake.composeFile}`,
       "-f",
@@ -206,8 +234,8 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
         ? tgt.exec(["docker", "pull", "-q", POSTGRES_IMAGE], { timeoutMs: 300_000 })
         : Promise.resolve(null),
     ]);
-    if (pull && pull.exitCode !== 0)
-      throw new JudgeError(`could not pull ${POSTGRES_IMAGE}: ${pull.stderr.trim().slice(-300)}`);
+    // The contestant's build result comes first: a build that exhausts the target's PIDs or memory also
+    // breaks the judge's concurrent pull, and that run is BUILD_FAILED, not JUDGE_ERROR.
     if (build.exitCode !== 0) {
       debug.buildLog = tail(build.stdout + build.stderr, 200);
       const why = build.timedOut
@@ -216,6 +244,8 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
       gate("build", false, since, why);
       return finish();
     }
+    if (pull && pull.exitCode !== 0)
+      throw new JudgeError(`could not pull ${POSTGRES_IMAGE}: ${pull.stderr.trim().slice(-300)}`);
     gate("build", true, since);
 
     const tester = await testerP;
@@ -226,17 +256,25 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     log("network locked (egress probe blocked)");
 
     // ---- 5. Boot --------------------------------------------------------------------------------------
-    since = Date.now();
-    if (req.problem.services.includes("postgres")) {
+    if (overlay.db) {
       const db = await tgt.exec(compose("up", "-d", "--wait", "--pull", "never", POSTGRES_SERVICE), {
         timeoutMs: 120_000,
       });
       if (db.exitCode !== 0) throw new JudgeError(`backing database did not start: ${tail(db.stderr, 10)}`);
+      // The app's own unprivileged role, created before the app can connect.
+      const role = await tgt.exec(compose("exec", "-T", POSTGRES_SERVICE, ...appRoleCommand(overlay.db)), {
+        timeoutMs: 60_000,
+      });
+      if (role.exitCode !== 0)
+        throw new JudgeError(`could not create the app's database role: ${tail(role.stderr, 10)}`);
     }
+    // The boot budget starts now: the judge's own database start-up is not the contestant's time.
+    since = Date.now();
     const bootMs = req.problem.limits.boot_seconds * 1000;
     const up = await tgt.exec(compose("up", "-d", "--no-build", "--pull", "never"), { timeoutMs: bootMs });
     const healthy =
-      up.exitCode === 0 && (await waitHealthy(tester, Math.max(5_000, bootMs - (Date.now() - since))));
+      up.exitCode === 0 &&
+      (await waitHealthy(tester, Math.max(5_000, bootMs - (Date.now() - since)))) === "healthy";
     if (!healthy) {
       debug.appLogs = tail(
         (await tgt.exec(compose("logs", "--no-color", "--tail", "200"), { timeoutMs: 30_000 })).stdout,
@@ -263,7 +301,7 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     const elsewhere = (m: CheckMeta) => m.runners !== undefined && !m.runners.includes(runnerClass);
     log(`running ${selected.filter((m) => !elsewhere(m)).length} checks`);
     const results = await runChecks(
-      { req, target: tgt, tester, compose, deadline, now: mono, log },
+      { req, target: tgt, tester, compose, deadline, now: mono, log, services: analysis.runtimeServices },
       selected.filter((m) => !elsewhere(m)),
     );
     for (const m of selected.filter(elsewhere)) {
@@ -301,9 +339,19 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     return finish({ verdict: "JUDGE_ERROR", detail: [message] });
   } finally {
     if (!req.keepSandboxes) {
+      // The verdict stands, but a sandbox or network that could not be removed is reported, not swallowed.
+      const leaks: string[] = [];
       const tester = testerP ? await testerP : undefined;
-      if (tester && !(tester instanceof Error)) await tester.destroy().catch(() => undefined);
-      if (target) await target.destroy().catch(() => undefined);
+      if (tester && !(tester instanceof Error))
+        await tester.destroy().catch((e: unknown) => leaks.push(`tester ${tester.id}: ${errorText(e)}`));
+      if (target) {
+        const t = target;
+        await t.destroy().catch((e: unknown) => leaks.push(`target ${t.id}: ${errorText(e)}`));
+      }
+      if (leaks.length > 0) {
+        debug.cleanupError = leaks.join("; ");
+        log(`cleanup failed: ${debug.cleanupError}`);
+      }
     }
   }
 }
@@ -348,33 +396,55 @@ async function runIntake(
 
 async function setupTester(req: JudgeRequest, runId: string, target: TargetSandbox): Promise<Sandbox> {
   const tester = await req.runner.createTester({ runId, target });
-  await tester.uploadDir(req.sdkDir, "/work/sdk", { ignore: (p) => p.endsWith(".test.ts") });
-  await tester.uploadDir(req.testsDir, "/work/tests");
-  if (req.contractDir) await tester.uploadDir(req.contractDir, "/work/contract");
-  await tester.writeFile("/work/package.json", JSON.stringify({ type: "module", private: true }));
-  await tester.writeFile(
-    "/work/config.json",
-    JSON.stringify({
-      baseUrl: target.appUrl,
-      seed: randomInt(1, 2 ** 31),
-      headers: target.appHeaders,
-      slo: computeSlos(req.problem, req.calibration, req.runner.runnerClass),
-    }),
-  );
-  return tester;
+  try {
+    await tester.uploadDir(req.sdkDir, "/work/sdk", { ignore: (p) => p.endsWith(".test.ts") });
+    await tester.uploadDir(req.testsDir, "/work/tests");
+    if (req.contractDir) await tester.uploadDir(req.contractDir, "/work/contract");
+    await tester.writeFile("/work/package.json", JSON.stringify({ type: "module", private: true }));
+    await tester.writeFile(
+      "/work/config.json",
+      JSON.stringify({
+        baseUrl: target.appUrl,
+        seed: randomInt(1, 2 ** 31),
+        headers: target.appHeaders,
+        slo: computeSlos(req.problem, req.calibration, req.runner.runnerClass),
+      }),
+    );
+    return tester;
+  } catch (e) {
+    // judge() only ever sees the error, never this sandbox, so it is destroyed here or not at all.
+    if (req.keepSandboxes) throw e;
+    const destroyed = await tester.destroy().then(
+      () => "",
+      (d: unknown) => `; destroying tester ${tester.id} also failed: ${errorText(d)}`,
+    );
+    throw new Error(`${errorText(e)}${destroyed}`, { cause: e });
+  }
 }
 
-/** Poll GET /health from the tester (uses /work/config.json for the URL and headers). */
-async function waitHealthy(tester: Sandbox, timeoutMs: number): Promise<boolean> {
+/**
+ * Poll GET /health from the tester (uses /work/config.json for the URL and headers). "unhealthy" means the
+ * probe ran and the app never answered 200. A probe that could not run (non-zero exit, timeout, output
+ * that is not the harness's verdict) is the judge's fault, never the app's: it throws JudgeError.
+ */
+async function waitHealthy(tester: Sandbox, timeoutMs: number): Promise<"healthy" | "unhealthy"> {
   const secs = String(Math.max(1, Math.round(timeoutMs / 1000)));
   const r = await tester.exec([...HARNESS, "health", "--config", "/work/config.json", "--timeout", secs], {
     timeoutMs: timeoutMs + 15_000,
   });
-  try {
-    return (JSON.parse(r.stdout) as { ok?: boolean }).ok === true;
-  } catch {
-    return false;
+  if (r.timedOut || r.exitCode !== 0) {
+    const why = r.timedOut ? "timed out" : `exit ${r.exitCode}`;
+    throw new JudgeError(`health probe failed (${why}): ${tail(r.stderr, 5, 2048)}`);
   }
+  let ok: unknown;
+  try {
+    ok = (JSON.parse(r.stdout) as { ok?: unknown } | null)?.ok;
+  } catch {
+    ok = undefined;
+  }
+  if (typeof ok !== "boolean")
+    throw new JudgeError(`health probe printed unexpected output: ${JSON.stringify(r.stdout.slice(0, 200))}`);
+  return ok ? "healthy" : "unhealthy";
 }
 
 async function listChecks(tester: Sandbox): Promise<CheckMeta[]> {
@@ -398,6 +468,11 @@ interface RunCtx {
   deadline: number;
   now: () => number;
   log: (line: string) => void;
+  /**
+   * Every contestant runtime service (the Compose Profile analysis). A crash or restart acts on all of
+   * them, never on judge-injected backing services: `app` may be a stateless proxy in front of the others.
+   */
+  services: readonly string[];
 }
 
 const isSimple = (m: CheckMeta) => m.steps.length === 1 && m.steps[0] !== undefined && "run" in m.steps[0];
@@ -520,18 +595,24 @@ async function control(
   const judgeFail = (what: string, r: { stderr: string }) =>
     errorResult(m.id, `${what}: ${tail(r.stderr, 5)}`);
 
+  // Each flag is set BEFORE its action: an action that fails or times out may still have taken effect
+  // inside the target, and restore() must then assume the worst.
   switch (action) {
     case "kill_app": {
-      const r = await exec(["kill", "-s", "SIGKILL", "app"]);
-      if (r.exitCode !== 0) return judgeFail("kill_app failed", r);
       env.appDown = true;
+      const r = await exec(["kill", "-s", "SIGKILL", ...rc.services]);
+      if (r.exitCode !== 0 && !(await noneRunning(rc))) return judgeFail("kill_app failed", r);
       return null;
     }
     case "restart_app": {
-      const r = await exec(["start", "app"]);
+      const r = await exec(["start", ...rc.services]);
       if (r.exitCode !== 0) return judgeFail("restart_app failed", r);
-      const ok = await waitHealthy(rc.tester, rc.req.problem.limits.boot_seconds * 1000);
-      if (!ok) {
+      // A probe failure throws JudgeError: the judge, not the app, failed here.
+      const health = await waitHealthy(rc.tester, rc.req.problem.limits.boot_seconds * 1000);
+      if (health !== "healthy") {
+        // The services were started; an app that stays unhealthy is its own failure. restore() would only
+        // start them again and wait another boot budget for the same answer.
+        env.appDown = false;
         return {
           id: m.id,
           outcome: "FAIL",
@@ -544,9 +625,9 @@ async function control(
       return null;
     }
     case "pause_db": {
+      env.dbPaused = true;
       const r = await exec(["pause", POSTGRES_SERVICE]);
       if (r.exitCode !== 0) return judgeFail("pause_db failed", r);
-      env.dbPaused = true;
       return null;
     }
     case "unpause_db": {
@@ -556,28 +637,77 @@ async function control(
       return null;
     }
     case "dump_db": {
-      const r = await exec(
-        ["exec", "-T", POSTGRES_SERVICE, "pg_dump", "-U", "epiq", "--data-only", "epiq"],
-        120_000,
-      );
-      if (r.exitCode !== 0) return judgeFail("dump_db failed", r);
-      // A cut-off dump could hide exactly the rows a white-box check looks for: never judge on it.
-      if (r.truncated) return errorResult(m.id, "dump_db output exceeded the capture limit");
+      const dump = [
+        "exec",
+        "-T",
+        POSTGRES_SERVICE,
+        ...dumpCommand({ superuser: POSTGRES_SUPERUSER, database: APP_DATABASE }, DUMP_SECONDS),
+      ];
+      const r = await rc.target.exec(rc.compose(...dump), {
+        timeoutMs: (DUMP_SECONDS + 30) * 1000,
+        maxOutput: DUMP_MAX_BYTES,
+      });
+      // pg_dump is killed inside the container after DUMP_SECONDS (exit 137), so outliving the exec's own,
+      // longer timeout means the judge's control channel hung, not the dump.
+      if (r.timedOut) return judgeFail("dump_db: docker compose exec hung", r);
+      // A dump that fails, is blocked or is cut off says nothing either way: never judge on it. The app
+      // controls everything that can cause that (its locks, its data volume, the load it puts on the
+      // database), so it is INCONCLUSIVE, not a judge error: unless the judge cannot even reach the target.
+      if (r.exitCode !== 0 || r.truncated) {
+        const alive = await rc.target.exec(["true"], { timeoutMs: 30_000 });
+        if (alive.exitCode !== 0) return judgeFail("dump_db failed and the target does not respond", r);
+        const why = r.truncated
+          ? `the data is larger than ${DUMP_MAX_BYTES / 1024 / 1024} MiB`
+          : r.exitCode === 137
+            ? `pg_dump did not finish within ${DUMP_SECONDS}s`
+            : `pg_dump failed (locked or refused): ${tail(r.stderr, 3, 1024)}`;
+        return {
+          id: m.id,
+          outcome: "INCONCLUSIVE",
+          positiveControl: "FAIL",
+          message: `database could not be inspected: ${why}`,
+          durationMs: 0,
+        };
+      }
       await rc.tester.writeFile(`/work/state/${m.id}/db_dump.sql`, r.stdout);
       return null;
     }
   }
 }
 
-/** Undo whatever a check left disturbed (it may have ended between a pause and an unpause). */
-async function restore(rc: RunCtx, env: { dbPaused: boolean; appDown: boolean }): Promise<void> {
-  if (env.dbPaused) await rc.target.exec(rc.compose("unpause", POSTGRES_SERVICE), { timeoutMs: 60_000 });
-  if (env.appDown) {
-    await rc.target.exec(rc.compose("start", "app"), { timeoutMs: 60_000 });
-    await waitHealthy(rc.tester, rc.req.problem.limits.boot_seconds * 1000);
-  }
+/** True if none of the contestant's runtime services is running (e.g. a kill that "failed" on exited ones). */
+async function noneRunning(rc: RunCtx): Promise<boolean> {
+  const ps = await rc.target.exec(rc.compose("ps", "-q", "--status", "running", ...rc.services), {
+    timeoutMs: 30_000,
+  });
+  return ps.exitCode === 0 && ps.stdout.trim() === "";
 }
 
-function tail(text: string, lines: number): string {
-  return text.trimEnd().split("\n").slice(-lines).join("\n");
+/**
+ * Undo whatever a check left disturbed (it may have ended between a pause and an unpause, or after a kill),
+ * so the next check does not run against a frozen database or a dead app. A restore the judge cannot
+ * complete is a judge fault and throws JudgeError: blaming later checks' failures on the contestant would
+ * be wrong. An app that is restarted but stays unhealthy is the app's own failure, not the judge's.
+ */
+async function restore(rc: RunCtx, env: { dbPaused: boolean; appDown: boolean }): Promise<void> {
+  if (env.dbPaused) {
+    const r = await rc.target.exec(rc.compose("unpause", POSTGRES_SERVICE), { timeoutMs: 60_000 });
+    if (r.exitCode !== 0) {
+      // `unpause` also fails if the database is not paused at all (a pause that failed without effect).
+      const ps = await rc.target.exec(rc.compose("ps", "-q", "--status", "paused", POSTGRES_SERVICE), {
+        timeoutMs: 30_000,
+      });
+      if (ps.exitCode !== 0 || ps.stdout.trim() !== "")
+        throw new JudgeError(`could not unpause the backing database: ${tail(r.stderr, 5, 2048)}`);
+    }
+    env.dbPaused = false;
+  }
+  if (env.appDown) {
+    const r = await rc.target.exec(rc.compose("start", ...rc.services), { timeoutMs: 60_000 });
+    if (r.exitCode !== 0)
+      throw new JudgeError(`could not restart the app's services: ${tail(r.stderr, 5, 2048)}`);
+    if ((await waitHealthy(rc.tester, rc.req.problem.limits.boot_seconds * 1000)) === "healthy")
+      env.appDown = false;
+    else rc.log("    the app is still unhealthy after a restart; later checks run against it as it is");
+  }
 }
