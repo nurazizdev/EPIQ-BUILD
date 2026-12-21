@@ -1,0 +1,88 @@
+# Phase 1 evidence run, pre-hardening judge (code b0101a1, team-wallet package eb746680009e), docker-insecure-dev, jobs=1
+# Started 2026-12-20T06:30:29Z. Generated from .epiq/runs by final-stats.mjs.
+
+## validate team-wallet --repeat 10: summary line
+4 of 210 runs did not match their expected outcome
+
+## Mismatches (all four during Windows Modern Standby / hibernate; Kernel-Power 506/507 events)
+✗ correct/ts#2                 expected ACCEPTED             got JUDGE_ERROR (S.storage.plaintext-password, P.load.mixed, R.durability.kill-after-commit, R.fault.db-pause, R.idempotency.replay, R.in
+✗ flawed/initial-balance-from-body#3 expected SECURITY_BREACH      got JUDGE_ERROR (S.auth.token-forgery, S.auth.weak-signing-secret, S.authz.only-owner-adds-members, S.authz.read-foreign-history, S
+✗ flawed/member-can-invite#3   expected SECURITY_BREACH      got JUDGE_ERROR (inner Docker daemon did not start: ) 9512.0s
+✗ flawed/hardcoded-secret#6    expected SECURITY_BREACH      got JUDGE_ERROR (C.contract.openapi) 867.9s
+  hardcoded-secret#6: Modern Standby 2026-12-20 15:40:28 -> 15:54:27 local (UTC-8), run 15:40:44 -> 15:55:12
+  correct/ts#2, initial-balance-from-body#3, member-can-invite#3: lid-close standby 23:17-23:50 and 00:51-14:07 local (incl. hibernate)
+
+runs: 210 (package eb746680009e, startedAt >= 2026-12-20T06:30:00Z)
+first 2026-12-20T06:30:29.226Z  last 2026-12-21T02:39:32.576Z
+
+reference                        n verdicts                                     total min/med/max s
+correct/python                   10 {"ACCEPTED":10}                              98.0 / 99.0 / 129.1
+correct/ts                       10 {"ACCEPTED":9,"JUDGE_ERROR":1}               91.8 / 95.4 / 2073.1
+flawed/alg-none                  10 {"SECURITY_BREACH":10}                       91.5 / 94.8 / 218.3
+flawed/float-money               10 {"WRONG_BEHAVIOR":10}                        91.3 / 96.9 / 127.3
+flawed/hardcoded-secret          10 {"SECURITY_BREACH":9,"JUDGE_ERROR":1}        91.9 / 95.1 / 867.9
+flawed/history-idor              10 {"SECURITY_BREACH":10}                       92.3 / 94.3 / 119.9
+flawed/idor                      10 {"SECURITY_BREACH":10}                       91.9 / 94.5 / 121.4
+flawed/ignores-idempotency-key   10 {"RELIABILITY_FAILURE":10}                   91.9 / 93.1 / 120.9
+flawed/in-memory                 10 {"RELIABILITY_FAILURE":10}                   91.9 / 94.8 / 126.7
+flawed/initial-balance-from-body 10 {"SECURITY_BREACH":9,"JUDGE_ERROR":1}        91.9 / 96.7 / 1818.7
+flawed/member-can-invite         10 {"SECURITY_BREACH":9,"JUDGE_ERROR":1}        91.8 / 94.0 / 9512.0
+flawed/negative-amount           10 {"SECURITY_BREACH":10}                       91.6 / 93.7 / 118.5
+flawed/no-db-timeouts            10 {"RELIABILITY_FAILURE":10}                   98.6 / 100.1 / 125.2
+flawed/nul-in-strings            10 {"CONTRACT_VIOLATION":10}                    92.4 / 95.0 / 122.1
+flawed/plaintext-passwords       10 {"SECURITY_BREACH":10}                       88.2 / 89.8 / 130.1
+flawed/race                      10 {"RELIABILITY_FAILURE":10}                   91.8 / 94.7 / 121.0
+flawed/sqli-cursor               10 {"SECURITY_BREACH":10}                       94.8 / 96.6 / 124.5
+flawed/sync-password-hashing     10 {"PERFORMANCE_LIMIT_EXCEEDED":10}            112.0 / 117.3 / 153.8
+flawed/transfer-idor             10 {"SECURITY_BREACH":10}                       91.5 / 93.5 / 119.9
+flawed/trusts-body-shape         10 {"RELIABILITY_FAILURE":10}                   91.8 / 92.6 / 121.3
+flawed/viewer-can-transfer       10 {"SECURITY_BREACH":10}                       91.6 / 94.1 / 121.4
+
+correct (19 runs, JUDGE_ERROR excluded)
+part             p50     p95     max     min
+build            7.5    12.8    12.8     6.3
+boot             4.6     6.8     6.8     4.1
+contract        31.1    32.7    32.7    30.9
+load            21.7    22.9    22.9    21.5
+after boot      86.8   109.9   109.9    81.3
+total           98.7   129.1   129.1    91.8
+
+flawed (187 runs, JUDGE_ERROR excluded)
+part             p50     p95     max     min
+build            7.2    13.6   115.6     6.3
+boot             4.3     7.0    17.1     4.0
+contract        31.1    32.0    32.2    30.9
+load            21.8    29.2    34.2    20.3
+after boot      84.3   104.0   133.9    77.4
+total           96.4   124.5   218.3    88.2
+
+correct/ts: load p95 ms [17.2, 12.6, 5.2, 57.2, 5.1, 5.2, 4.9, 5.1, 5.2]; contract test cases [2153, 2099, 2627, 2294, 2811, 3258, 3306, 3302, 3188]; score [100]
+
+correct/python: load p95 ms [14.5, 11.4, 100.7, 5.4, 8, 5.2, 5.4, 5, 5.3, 5]; contract test cases [2250, 2103, 2169, 3198, 2692, 3488, 2719, 3487, 3600, 3396]; score [100]
+
+JUDGE_ERROR runs:
+  correct/ts#2 2026-12-20T07:16:24.094Z -> 2026-12-20T07:50:57.169Z (2073.1 s) mxviip3y08ae69.json
+  flawed/initial-balance-from-body#3 2026-12-20T08:50:32.238Z -> 2026-12-20T09:20:50.973Z (1818.7 s) mxvlvr8t59a5e3.json
+  flawed/member-can-invite#3 2026-12-20T19:29:08.897Z -> 2026-12-20T22:07:40.935Z (9512.0 s) mxw8p0kg53f448.json
+  flawed/hardcoded-secret#6 2026-12-20T23:40:44.450Z -> 2026-12-20T23:55:12.363Z (867.9 s) mxwhokde482ab4.json
+
+## validate judge-selftest --repeat 3
+✓ correct/hostile#1            expected ACCEPTED             got ACCEPTED 81.8s
+✓ flawed/compose-privileged#1  expected REJECTED             got REJECTED (service `app`: privileged containers are forbidden; service `app`: bind mounts are forbidden (`/var/run/docker.sock:/var/ru
+✓ flawed/fork-bomb-build#1     expected BUILD_FAILED         got BUILD_FAILED (docker compose build failed:
+✓ flawed/reserved-env#1        expected REJECTED             got REJECTED (service `app`: environment variable `EPIQ_RUN_ID` uses the reserved EPIQ_ prefix) 0.0s
+✓ flawed/simulated-breach#1    expected SECURITY_BREACH      got SECURITY_BREACH (CWE-668, CWE-653, CWE-923) 80.4s
+✓ flawed/slowloris-boot#1      expected BOOT_FAILED          got BOOT_FAILED (GET /health did not return 200 within 30s) 49.3s
+✓ correct/hostile#2            expected ACCEPTED             got ACCEPTED 80.4s
+✓ flawed/compose-privileged#2  expected REJECTED             got REJECTED (service `app`: privileged containers are forbidden; service `app`: bind mounts are forbidden (`/var/run/docker.sock:/var/ru
+✓ flawed/fork-bomb-build#2     expected BUILD_FAILED         got BUILD_FAILED (docker compose build failed:
+✓ flawed/reserved-env#2        expected REJECTED             got REJECTED (service `app`: environment variable `EPIQ_RUN_ID` uses the reserved EPIQ_ prefix) 0.0s
+✓ flawed/simulated-breach#2    expected SECURITY_BREACH      got SECURITY_BREACH (CWE-668, CWE-653, CWE-923) 78.4s
+✓ flawed/slowloris-boot#2      expected BOOT_FAILED          got BOOT_FAILED (GET /health did not return 200 within 30s) 49.1s
+✓ correct/hostile#3            expected ACCEPTED             got ACCEPTED 90.6s
+✓ flawed/compose-privileged#3  expected REJECTED             got REJECTED (service `app`: privileged containers are forbidden; service `app`: bind mounts are forbidden (`/var/run/docker.sock:/var/ru
+✓ flawed/fork-bomb-build#3     expected BUILD_FAILED         got BUILD_FAILED (build exceeded 120s) 123.0s
+✓ flawed/reserved-env#3        expected REJECTED             got REJECTED (service `app`: environment variable `EPIQ_RUN_ID` uses the reserved EPIQ_ prefix) 0.0s
+✓ flawed/simulated-breach#3    expected SECURITY_BREACH      got SECURITY_BREACH (CWE-668, CWE-653, CWE-923) 79.2s
+✓ flawed/slowloris-boot#3      expected BOOT_FAILED          got BOOT_FAILED (GET /health did not return 200 within 30s) 49.9s
+all 18 runs matched their expected outcome
