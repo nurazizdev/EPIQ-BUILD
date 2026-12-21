@@ -231,6 +231,23 @@ describe("build gate", () => {
     expect(o.report.verdict).toBe("BUILD_FAILED");
   });
 
+  it("names a build client that crashed with a Go goroutine dump (the build used up the PIDs)", async () => {
+    // The tail of a real dump from judge-selftest's fork-bomb-build: the "fatal error" line is long gone.
+    const dump = [
+      "\tos/exec/exec.go:613 +0x34 fp=0x3f4e28f67f60 sp=0x3f4e28f67f00 pc=0x5bf114",
+      "goroutine 50 gp=0x3f4e28b50b40 m=nil [select]:",
+      "runtime.gopark(0x3f4e28bf5ec0?, 0x3?, 0x0?, 0x20?, 0x3f4e28e9eee2?)",
+      "\truntime/proc.go:474 +0xca fp=0x3f4e28e9ed58 sp=0x3f4e28e9ed38 pc=0x48c7ea",
+    ].join("\n");
+    const h = setup({ target: (_cmd, a) => (a?.[0] === "build" ? fail(dump, 2) : undefined) });
+    const o = await h.run();
+    expect(o.report.verdict).toBe("BUILD_FAILED");
+    expect(o.report.verdictDetail.join(" ")).toMatch(/the build client crashed/);
+    // An ordinary build failure keeps the plain message.
+    const plain = setup({ target: (_cmd, a) => (a?.[0] === "build" ? fail("npm ERR! 404") : undefined) });
+    expect((await plain.run()).report.verdictDetail.join(" ")).not.toMatch(/crashed/);
+  });
+
   it("a failed pull after a successful build is a judge error", async () => {
     const h = setup({ target: (cmd) => (cmd[1] === "pull" ? fail("registry unreachable") : undefined) });
     const o = await h.run();

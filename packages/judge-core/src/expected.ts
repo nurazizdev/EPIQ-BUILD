@@ -32,10 +32,11 @@ export function compareToExpected(report: Report, expected: ExpectedOutcome): Ex
       `verdict ${report.verdict} (${report.verdictDetail.join(", ")}), expected ${expected.verdict}`,
     );
   }
-  for (const pattern of expected.detail ?? []) {
-    if (!report.verdictDetail.some((d) => d.includes(pattern)))
+  for (const entry of expected.detail ?? []) {
+    const anyOf = typeof entry === "string" ? [entry] : entry;
+    if (!anyOf.some((pattern) => report.verdictDetail.some((d) => d.includes(pattern))))
       problems.push(
-        `verdict detail does not mention "${pattern}" (got: ${report.verdictDetail.join(" | ")})`,
+        `verdict detail does not mention ${anyOf.map((p) => `"${p}"`).join(" or ")} (got: ${report.verdictDetail.join(" | ")})`,
       );
   }
   const byId = new Map(report.checks.map((c) => [c.id, c]));

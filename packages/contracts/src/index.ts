@@ -236,8 +236,13 @@ export const ExpectedOutcome = z
      * Gate verdicts (REJECTED, BUILD_FAILED, BOOT_FAILED) carry no checks, so the verdict alone does not
      * say *why* the gate failed. Each entry is a substring that must appear in some element of the
      * report's verdictDetail (the failed gate's message). Required for gate verdicts on flawed references.
+     * An entry that is itself a list means "any one of these": for an attack that can legitimately end at
+     * the same gate in more than one way (a build fork bomb hits the time limit or crashes the build client).
      */
-    detail: z.array(z.string().min(1)).min(1).optional(),
+    detail: z
+      .array(z.union([z.string().min(1), z.array(z.string().min(1)).min(2)]))
+      .min(1)
+      .optional(),
     /** Reference a `flaw.patch` applies to (default "correct/ts"). */
     base: z.string().optional(),
     /**

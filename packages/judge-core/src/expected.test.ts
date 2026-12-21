@@ -123,6 +123,26 @@ describe("compareToExpected", () => {
       expect(res.problems[0]).toMatch(/verdict detail does not mention "build exceeded"/);
     });
 
+    it("a list entry accepts any one of its patterns", () => {
+      const either = expected({
+        verdict: "BUILD_FAILED",
+        detail: [["build exceeded", "the build client crashed"]],
+      });
+      expect(compareToExpected(report("BUILD_FAILED", [], ["build exceeded 120s"]), either).ok).toBe(true);
+      const crashed = report(
+        "BUILD_FAILED",
+        [],
+        ["docker compose build failed: the build client crashed, …"],
+      );
+      expect(compareToExpected(crashed, either).ok).toBe(true);
+      const res = compareToExpected(
+        report("BUILD_FAILED", [], ["docker compose build failed: npm ERR!"]),
+        either,
+      );
+      expect(res.ok).toBe(false);
+      expect(res.problems[0]).toMatch(/does not mention "build exceeded" or "the build client crashed"/);
+    });
+
     it("requires every pattern (both intake rules must fire)", () => {
       const both = expected({
         verdict: "REJECTED",

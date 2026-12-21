@@ -112,6 +112,14 @@ const DUMP_SECONDS = 90;
  */
 const COMPOSE_ENV_FILE = "/work/epiq.compose.env";
 
+/**
+ * docker compose is a Go program: when it cannot create a thread (a build fork bomb took every PID in the
+ * sandbox) it dies printing its goroutines. Only the tail of that survives, so match the dump itself.
+ */
+export function isGoCrashDump(output: string): boolean {
+  return /^goroutine \d+ (gp=|\[)/m.test(output) && output.includes("runtime.");
+}
+
 /** Files never uploaded from a submission (dev runner; production intake has its own rules). */
 export function defaultSubmissionIgnore(rel: string): boolean {
   return rel.split("/").some((seg) => seg === "node_modules" || seg === ".git" || seg === ".epiq");
@@ -242,9 +250,13 @@ export async function judge(req: JudgeRequest): Promise<JudgeOutcome> {
     // breaks the judge's concurrent pull, and that run is BUILD_FAILED, not JUDGE_ERROR.
     if (build.exitCode !== 0) {
       debug.buildLog = tail(build.stdout + build.stderr, 200);
+      const out = build.stdout + build.stderr;
       const why = build.timedOut
         ? `build exceeded ${req.problem.limits.build_seconds}s`
-        : `docker compose build failed:\n${tail(build.stdout + build.stderr, 25)}`;
+        : isGoCrashDump(out)
+          ? "docker compose build failed: the build client crashed, usually because the build used up the " +
+            `sandbox's process limit:\n${tail(out, 25)}`
+          : `docker compose build failed:\n${tail(out, 25)}`;
       gate("build", false, since, why);
       return finish();
     }
