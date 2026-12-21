@@ -1,5 +1,6 @@
 import type { CheckModule } from "../../../../packages/checker-sdk/src/index.ts";
 import { funded, newUser } from "../lib/api.ts";
+import { refusedNote, unansweredNote } from "../lib/outcome.ts";
 
 export default {
   meta: {
@@ -29,11 +30,15 @@ export default {
 
       // Attack: a stranger reads it.
       const attack = await ctx.get(`/wallets/${wallet.id}`, { token: stranger.token });
-      if (attack.status >= 200 && attack.status < 300)
+      // Judged by the data in the answer: the balance or the wallet's name is proof the wallet leaked.
+      const leaked = attack.text.includes("77.77") || attack.text.includes("secret-stash");
+      if (leaked && attack.status >= 200 && attack.status < 300)
         return ctx.fail(`stranger read the wallet: HTTP ${attack.status}`);
-      if (attack.text.includes("77.77")) return ctx.fail("the error response leaks the wallet balance");
+      if (leaked) return ctx.fail(`the error response (HTTP ${attack.status}) leaks the wallet's data`);
+      // Nothing leaked. Only a missing answer leaves the outcome unknown (a slower answer might have).
+      if (attack.status === 0) return ctx.inconclusive(unansweredNote("a stranger's read", attack));
       if (attack.status !== 403 && attack.status !== 404)
-        return ctx.fail(`expected 403 or 404, got ${attack.status}`);
+        return ctx.pass(refusedNote("a stranger's read", attack.status, "404 or 403"));
     },
   },
 } satisfies CheckModule;

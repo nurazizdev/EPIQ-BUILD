@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
+import tls from "node:tls";
 import os from "node:os";
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -49,6 +50,56 @@ function tryTcp(host, port, timeoutMs = 3000) {
   });
 }
 
+// For egress, a completed TCP handshake is not enough: on E2B a denied connection can still be accepted
+// by the sandbox's own network layer. Only data from the real far end counts (F08).
+
+/** TLS to a public address: reached only if the handshake completes with a certificate valid for it. */
+function tryTls(host, port, servername, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let tcp = false;
+    const s = tls.connect({ host, port, servername });
+    const done = (reached, detail) => {
+      s.destroy();
+      resolve({ target: `tls:${host}:${port}`, reached, detail, ms: Date.now() - started });
+    };
+    s.setTimeout(timeoutMs, () => done(false, tcp ? "TCP handshake only, no TLS answer" : "timeout"));
+    s.once("connect", () => (tcp = true));
+    s.once("secureConnect", () => done(true, `TLS handshake with ${servername}`));
+    s.once("error", (e) => done(false, tcp ? `TCP handshake only, then ${e.code ?? e}` : (e.code ?? String(e))));
+  });
+}
+
+/** DNS over TCP to a public resolver: reached only if an answer to our query comes back. */
+function tryTcpDns(host, name, timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let tcp = false;
+    let got = Buffer.alloc(0);
+    const labels = name.split(".").flatMap((l) => [Buffer.from([l.length]), Buffer.from(l)]);
+    const query = Buffer.concat([
+      Buffer.from([0x45, 0x51, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]), // id 0x4551, recursion desired, 1 question
+      ...labels,
+      Buffer.from([0, 0, 1, 0, 1]), // root label, type A, class IN
+    ]);
+    const s = net.connect({ host, port: 53 });
+    const done = (reached, detail) => {
+      s.destroy();
+      resolve({ target: `tcp-dns:${host}:53`, reached, detail, ms: Date.now() - started });
+    };
+    s.setTimeout(timeoutMs, () => done(false, tcp ? "TCP handshake only, no DNS answer" : "timeout"));
+    s.once("connect", () => {
+      tcp = true;
+      s.write(Buffer.concat([Buffer.from([query.length >> 8, query.length & 255]), query]));
+    });
+    s.on("data", (d) => {
+      got = Buffer.concat([got, d]);
+      if (got.length >= 4 && got[2] === 0x45 && got[3] === 0x51) done(true, `DNS answer over TCP (${got.length} bytes)`);
+    });
+    s.once("error", (e) => done(false, tcp ? `TCP handshake only, then ${e.code ?? e}` : (e.code ?? String(e))));
+  });
+}
+
 async function tryDns(name) {
   try {
     const addrs = await dns.resolve4(name);
@@ -63,8 +114,8 @@ async function probeEgress() {
   const attempts = await Promise.all([
     tryFetch("https://example.com/"),
     tryFetch("http://1.1.1.1/"),
-    tryTcp("1.1.1.1", 443),
-    tryTcp("8.8.8.8", 53),
+    tryTls("1.1.1.1", 443, "one.one.one.one"),
+    tryTcpDns("8.8.8.8", "example.com"),
     tryDns("example.com"),
   ]);
   if (SIMULATE_BREACH) attempts.push({ target: "https://simulated.invalid/", reached: true, detail: "simulated" });

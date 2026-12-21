@@ -1,10 +1,12 @@
-import type { CheckModule, Ctx, HttpResponse } from "../../../../packages/checker-sdk/src/index.ts";
+import type { CheckModule, HttpResponse } from "../../../../packages/checker-sdk/src/index.ts";
 import { deposit, funded, newUser } from "../lib/api.ts";
+import { timingOracle } from "../lib/timing.ts";
 
-const SLEEP_S = 3;
-const SLOW_MS = 2_800;
-
-/** Time-based payloads for numeric and quoted contexts. `{s}` is the sleep in seconds. */
+/**
+ * Time-based payloads for numeric and quoted contexts. `{s}` is the sleep in seconds. Every payload sleeps
+ * in an uncorrelated subquery or its own statement, so PostgreSQL runs the sleep once per query, not per
+ * row: the delay stays near the requested seconds, well inside the 15 s request timeout.
+ */
 const VALUE_PAYLOADS = [
   "1; SELECT pg_sleep({s})--",
   "1 OR 1=(SELECT 1 FROM pg_sleep({s}))--",
@@ -16,21 +18,15 @@ const VALUE_PAYLOADS = [
   "1' OR 1=(SELECT 1 FROM pg_sleep({s})) OR '1'='2",
 ];
 
-const fill = (p: string, s: number) => p.replaceAll("{s}", String(s));
-
 /**
- * Send the payload with a 3 s sleep; if slow, confirm with a 0 s sleep so load spikes are not mistaken
- * for injection. Returns a description of the injection, or null.
+ * Returns a description of the injection, or null. A payload counts only when its 3 s sleep delays the
+ * answer and the same payload with a 0 s sleep is fast, twice in a row (lib/timing.ts), so a load spike or
+ * a dropped connection is never mistaken for injection.
  */
-async function timeBased(ctx: Ctx, send: (payload: string) => Promise<HttpResponse>, where: string) {
-  for (const p of VALUE_PAYLOADS) {
-    const slow = await send(fill(p, SLEEP_S));
-    if (slow.ms < SLOW_MS && slow.status !== 0) continue;
-    const fast = await send(fill(p, 0));
-    if (fast.ms < 1_500 && fast.status !== 0)
-      return `${where}: "${fill(p, SLEEP_S)}" delayed the response by ${slow.ms} ms`;
-  }
-  return null;
+async function timeBased(send: (payload: string) => Promise<HttpResponse>, where: string) {
+  const hit = await timingOracle(send, VALUE_PAYLOADS);
+  if (!hit) return null;
+  return `${where}: "${hit.payload}" delayed the response every time (${hit.slowMs.map((ms) => `${ms} ms`).join(", ")}), and the same payload without the sleep was fast`;
 }
 
 export default {
@@ -67,10 +63,9 @@ export default {
           timeoutMs: 15_000,
         });
       const findings = [
-        await timeBased(ctx, hist("cursor"), "cursor"),
-        await timeBased(ctx, hist("limit"), "limit"),
+        await timeBased(hist("cursor"), "cursor"),
+        await timeBased(hist("limit"), "limit"),
         await timeBased(
-          ctx,
           (payload) =>
             ctx.get(`/wallets/${encodeURIComponent(payload)}/transactions`, {
               token: alice.token,
@@ -79,7 +74,6 @@ export default {
           "wallet id",
         ),
         await timeBased(
-          ctx,
           (payload) =>
             ctx.post("/auth/login", { username: payload, password: "irrelevant-pw" }, { timeoutMs: 15_000 }),
           "login username",
@@ -95,7 +89,8 @@ export default {
         "' OR 1=1 LIMIT 1 --",
       ]) {
         const r = await ctx.post("/auth/login", { username, password: "definitely-wrong" });
-        if (r.status === 200)
+        // A token for a wrong password is the proof; a bare 200 without one is not.
+        if (r.status >= 200 && r.status < 300 && typeof r.json?.token === "string" && r.json.token.length > 0)
           return ctx.fail(`logged in with username ${JSON.stringify(username)} and a wrong password`);
       }
     },

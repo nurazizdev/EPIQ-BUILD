@@ -45,6 +45,12 @@ export const options = {
     "http_reqs{scenario:load}": ["count>=0"],
   },
   setupTimeout: "60s",
+  // The same User-Agent as the functional and security checks' requests (Node's fetch), so the app cannot
+  // single out load traffic by k6's default "Grafana k6/<version>" (finding C2).
+  userAgent: "node",
+  // Bodies are read off the wire but not kept: an app with huge responses must not run k6 out of memory
+  // (finding F20). setup() asks for its bodies explicitly (text()).
+  discardResponseBodies: true,
 };
 
 const json = (token, extra = {}, kind = "api") => ({
@@ -58,6 +64,9 @@ const json = (token, extra = {}, kind = "api") => ({
   },
 });
 
+/** setup() needs the response bodies that discardResponseBodies drops. */
+const text = (params) => ({ ...params, responseType: "text" });
+
 function must(res, what) {
   if (res.status < 200 || res.status >= 300) {
     throw new Error(`setup: ${what} returned HTTP ${res.status}: ${String(res.body).slice(0, 200)}`);
@@ -70,13 +79,22 @@ export function setup() {
   for (let i = 0; i < USERS; i++) {
     const username = `load_${RUN}_${i}`;
     const password = `pw-${RUN}-${i}-correct-horse`;
-    must(http.post(`${BASE}/auth/register`, JSON.stringify({ username, password }), json()), "register");
+    must(
+      http.post(`${BASE}/auth/register`, JSON.stringify({ username, password }), text(json())),
+      "register",
+    );
     const { token } = must(
-      http.post(`${BASE}/auth/login`, JSON.stringify({ username, password }), json()),
+      http.post(`${BASE}/auth/login`, JSON.stringify({ username, password }), text(json())),
       "login",
     );
-    const a = must(http.post(`${BASE}/wallets`, JSON.stringify({ name: "a" }), json(token)), "create wallet");
-    const b = must(http.post(`${BASE}/wallets`, JSON.stringify({ name: "b" }), json(token)), "create wallet");
+    const a = must(
+      http.post(`${BASE}/wallets`, JSON.stringify({ name: "a" }), text(json(token))),
+      "create wallet",
+    );
+    const b = must(
+      http.post(`${BASE}/wallets`, JSON.stringify({ name: "b" }), text(json(token))),
+      "create wallet",
+    );
     // Fund both wallets: transfer direction is effectively random per request (only some iterations
     // transfer), so either wallet must be able to pay 0.01 thousands of times.
     for (const w of [a, b]) {
@@ -84,7 +102,7 @@ export function setup() {
         http.post(
           `${BASE}/wallets/${w.id}/deposits`,
           JSON.stringify({ amount: "1000.00" }),
-          json(token, { "idempotency-key": `dep-${RUN}-${i}-${w.id}` }),
+          text(json(token, { "idempotency-key": `dep-${RUN}-${i}-${w.id}` })),
         ),
         "deposit",
       );

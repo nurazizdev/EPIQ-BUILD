@@ -10,11 +10,12 @@
 // contract/schemathesis_hooks.py (public, so contestants can run it too) gives each request a fresh
 // Idempotency-Key and swaps about half of the generated wallet ids for real wallets, so success responses
 // get checked too.
-import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { CheckModule } from "../../../../packages/checker-sdk/src/index.ts";
 import { funded, newUser, newWallet } from "../lib/api.ts";
+import { classifyEnd, runTool, scrub, tail } from "../lib/tools.ts";
+import { judgeContract, type SchemathesisReport } from "./report.ts";
 
 const CONTRACT = fileURLToPath(new URL("../../contract/openapi.yaml", import.meta.url));
 const HOOKS = fileURLToPath(new URL("../../contract/schemathesis_hooks.py", import.meta.url));
@@ -25,47 +26,11 @@ const CHECKS =
 // On docker-insecure-dev, 30 s is about 2,500 to 3,000 requests.
 const MAX_TIME_S = 30;
 const KILL_AFTER_MS = 75_000;
-
-interface Report {
-  complete?: boolean;
-  stop_reason?: string;
-  operations?: { tested?: number; errored?: number };
-  test_cases?: { generated?: number; unique_failures?: number };
-  failures?: { code: string; title: string; severity?: string; count?: number; operations?: string[] }[];
-  errors?: unknown[];
-}
-
-function run(args: string[], env: Record<string, string>, timeoutMs: number) {
-  return new Promise<{ code: number | null; stdout: string; stderr: string; killed: boolean }>((resolve) => {
-    const p = spawn("schemathesis", args, {
-      env: { ...process.env, ...env },
-      cwd: "/tmp",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    let killed = false;
-    // The failure details come first and the summary last. Keep the first 256 KB of stdout.
-    p.stdout.on("data", (d: Buffer) => {
-      if (stdout.length < 256_000) stdout += d.toString();
-    });
-    p.stderr.on("data", (d: Buffer) => {
-      stderr = (stderr + d.toString()).slice(-4000);
-    });
-    const timer = setTimeout(() => {
-      killed = true;
-      p.kill("SIGKILL");
-    }, timeoutMs);
-    p.on("error", (e) => {
-      clearTimeout(timer);
-      resolve({ code: null, stdout, stderr: String(e), killed });
-    });
-    p.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr, killed });
-    });
-  });
-}
+/**
+ * What Node's fetch sends, so fuzzing traffic looks like the functional and security checks' traffic
+ * (finding C2). Schemathesis would otherwise announce itself as "schemathesis/<version>".
+ */
+const USER_AGENT = "node";
 
 /** The failure headlines and curl reproductions from Schemathesis' console output, clipped for the report. */
 function failureDetails(stdout: string, secrets: string[]): string[] {
@@ -75,8 +40,7 @@ function failureDetails(stdout: string, secrets: string[]): string[] {
     .split("\n")
     .filter((l) => keep.test(l))
     .map((l) => {
-      let s = l.trim();
-      for (const v of secrets) if (v) s = s.split(v).join("[Filtered]");
+      const s = scrub(l.trim(), secrets);
       return s.length > 300 ? `${s.slice(0, 300)}…` : s;
     });
   return lines.slice(0, 40);
@@ -100,10 +64,11 @@ export default {
       const b = await newWallet(ctx, user, "sx-b");
       const out = `/work/out/schemathesis-${Date.now().toString(36)}.json`;
 
-      const headers = ["-H", `Authorization: Bearer ${user.token}`];
+      const headers = ["-H", `User-Agent: ${USER_AGENT}`, "-H", `Authorization: Bearer ${user.token}`];
       for (const [k, v] of Object.entries(ctx.headers)) headers.push("-H", `${k}: ${v}`);
       const started = Date.now();
-      const r = await run(
+      const r = await runTool(
+        "schemathesis",
         [
           "run",
           CONTRACT,
@@ -134,53 +99,50 @@ export default {
           "--report-json-path",
           out,
         ],
-        { SCHEMATHESIS_HOOKS: HOOKS, EPIQ_WALLETS: `${a.id},${b.id}` },
-        KILL_AFTER_MS,
+        {
+          env: { SCHEMATHESIS_HOOKS: HOOKS, EPIQ_WALLETS: `${a.id},${b.id}` },
+          timeoutMs: KILL_AFTER_MS,
+          cwd: "/tmp",
+        },
       );
       const durationS = Math.round((Date.now() - started) / 100) / 10;
-      if (r.code === null && !r.killed)
-        return ctx.judgeError(`schemathesis could not be started in the tester: ${r.stderr}`);
-      if (r.killed) return ctx.fail(`contract fuzzing did not finish within ${KILL_AFTER_MS / 1000} s`);
-
-      let report: Report;
-      try {
-        report = JSON.parse(readFileSync(out, "utf8")) as Report;
-      } catch {
-        return ctx.judgeError(
-          `schemathesis wrote no report (exit ${r.code}): ${r.stderr.trim().slice(-600)}`,
-        );
-      }
-      if (!report.operations?.tested)
-        return ctx.judgeError(
-          `schemathesis tested no operations (exit ${r.code}): ${r.stderr.trim().slice(-600)}`,
-        );
-
-      const failures = report.failures ?? [];
-      const errors = report.errors ?? [];
-      const metrics = {
-        testCases: report.test_cases?.generated ?? 0,
-        uniqueFailures: report.test_cases?.unique_failures ?? 0,
-        errors: errors.length,
-        durationS,
-      };
       const secrets = [user.token, ...Object.values(ctx.headers)];
-      if (failures.length > 0 || errors.length > 0) {
-        const summary = [
-          ...failures.map((f) => `${f.code} ${f.title} (${(f.operations ?? []).join(", ")})`),
-          ...(errors.length > 0
-            ? [`${errors.length} request error(s), e.g. timeouts or dropped connections`]
-            : []),
-        ].join("; ");
-        return {
-          ...ctx.fail(`${metrics.testCases} generated requests: ${summary}`, {
-            failures,
-            errors: errors.slice(0, 5),
-            details: failureDetails(r.stdout, secrets),
-          }),
-          metrics,
-        };
+
+      let report: SchemathesisReport | null = null;
+      try {
+        report = JSON.parse(readFileSync(out, "utf8")) as SchemathesisReport;
+      } catch {
+        report = null;
       }
-      return { ...ctx.pass(`${metrics.testCases} generated requests, all conforming`), metrics };
+      const d = judgeContract({
+        end: classifyEnd(r),
+        report,
+        stderrTail: scrub(tail(r.stderr, 6), secrets).slice(-600),
+        durationS,
+        maxTimeS: MAX_TIME_S,
+        killAfterS: KILL_AFTER_MS / 1000,
+      });
+      const metrics = d.metrics ? { metrics: d.metrics } : {};
+      switch (d.outcome) {
+        case "ERROR":
+          return ctx.judgeError(d.message);
+        case "INCONCLUSIVE":
+          return { ...ctx.inconclusive(d.message), ...metrics };
+        case "FAIL":
+          return {
+            ...ctx.fail(
+              d.message,
+              d.details && {
+                failures: d.details.failures,
+                errors: d.details.errors.slice(0, 5),
+                details: failureDetails(r.stdout, secrets),
+              },
+            ),
+            ...metrics,
+          };
+        case "PASS":
+          return { ...ctx.pass(d.message), ...metrics };
+      }
     },
   },
 } satisfies CheckModule;
