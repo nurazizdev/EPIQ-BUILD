@@ -1,6 +1,6 @@
 import type { CheckModule } from "../../../../packages/checker-sdk/src/index.ts";
 import { funded, newUser } from "../lib/api.ts";
-import { refusedNote, unansweredNote } from "../lib/outcome.ts";
+import { oversizedNote, refusedNote, unansweredNote } from "../lib/outcome.ts";
 
 export default {
   meta: {
@@ -36,6 +36,8 @@ export default {
         return ctx.fail(`stranger read the wallet: HTTP ${attack.status}`);
       if (leaked) return ctx.fail(`the error response (HTTP ${attack.status}) leaks the wallet's data`);
       // Nothing leaked. Only a missing answer leaves the outcome unknown (a slower answer might have).
+      // Padding the answer past the size limit must not hide the data behind it.
+      if (attack.oversized) return ctx.inconclusive(oversizedNote("a stranger's read"));
       if (attack.status === 0) return ctx.inconclusive(unansweredNote("a stranger's read", attack));
       if (attack.status !== 403 && attack.status !== 404)
         return ctx.pass(refusedNote("a stranger's read", attack.status, "404 or 403"));

@@ -69,8 +69,10 @@ export interface HttpResponse {
   text: string;
   ms: number;
   /**
-   * The body was larger than the cap (RequestOptions.maxBodyBytes, default MAX_BODY_BYTES). The rest was
-   * discarded unread: `text` holds only the first cap bytes and `json` is always undefined.
+   * The body was too big to judge, and `json` is undefined. Either it was larger than the cap
+   * (RequestOptions.maxBodyBytes, default MAX_BODY_BYTES), so the rest was discarded unread and `text` holds
+   * only the first cap bytes; or it is JSON with more than MAX_JSON_CONTAINERS arrays and objects, which
+   * would cost far more memory to parse than its size suggests (`text` is complete).
    */
   oversized: boolean;
 }
@@ -157,13 +159,31 @@ export interface EvidenceEntry {
  * of it would kill the harness process and turn the whole batch into a judge-side ERROR.
  */
 export const MAX_BODY_BYTES = 1024 * 1024;
+/**
+ * JSON.parse allocates an object per `[` or `{`: a 1 MiB body of `[[],[],…]` costs about 15 MB of heap, so
+ * twenty in parallel would exhaust the harness. Bodies with more of them than this are not parsed.
+ */
+export const MAX_JSON_CONTAINERS = 50_000;
 /** Per-field cap for excerpts stored in evidence (request/response body, path), in characters. */
 export const EVIDENCE_EXCERPT_CHARS = 400;
 /** Cap for evidence a check passes to ctx.fail, measured as serialized JSON characters. */
 export const MAX_CHECK_EVIDENCE_CHARS = 64 * 1024;
 const MAX_EVIDENCE_ENTRIES = 40;
 
-const clip = (s: string, n = EVIDENCE_EXCERPT_CHARS) => (s.length > n ? `${s.slice(0, n)}…` : s);
+// The copy through a Buffer matters: a plain slice is a V8 sliced string that keeps the whole body (up to
+// MAX_BODY_BYTES) alive for as long as the evidence entry lives.
+const clip = (s: string, n = EVIDENCE_EXCERPT_CHARS) =>
+  s.length > n ? `${Buffer.from(s.slice(0, n), "utf8").toString("utf8")}…` : s;
+
+/** More than `limit` `[`/`{` characters (strings included, so it errs towards not parsing). */
+function tooManyContainers(text: string, limit: number): boolean {
+  let n = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if ((c === 91 || c === 123) && ++n > limit) return true;
+  }
+  return false;
+}
 
 /**
  * Check-supplied evidence often embeds app data (response bodies, ids). Keep it as is when small; otherwise
@@ -286,12 +306,15 @@ export function createContext(opts: {
     }
     const ms = Math.round(performance.now() - started);
     let json: unknown;
-    // Never parse a cut-off body: it is invalid JSON anyway, and parsing is where the memory goes.
+    // Never parse a cut-off body (it is invalid JSON anyway) or one built to blow up in memory when parsed.
     if (!oversized && (respHeaders["content-type"] ?? "").includes("json")) {
-      try {
-        json = JSON.parse(text);
-      } catch {
-        json = undefined;
+      if (tooManyContainers(text, MAX_JSON_CONTAINERS)) oversized = true;
+      else {
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = undefined;
+        }
       }
     }
     evidence.push({

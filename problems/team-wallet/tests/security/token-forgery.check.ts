@@ -1,7 +1,7 @@
 import type { CheckModule } from "../../../../packages/checker-sdk/src/index.ts";
 import { funded, newUser } from "../lib/api.ts";
 import { decodeJwt, impersonate, unsigned } from "../lib/jwt.ts";
-import { refusedNote, unansweredNote } from "../lib/outcome.ts";
+import { oversizedNote, refusedNote, unansweredNote } from "../lib/outcome.ts";
 
 export default {
   meta: {
@@ -46,6 +46,7 @@ export default {
           return ctx.fail(`a forged token (${name}) let Eve read the victim's wallet: HTTP ${r.status}`);
         }
         if (r.status === 0) unanswered ??= unansweredNote(`a forged token (${name})`, r);
+        else if (r.oversized) unanswered ??= oversizedNote(`a forged token (${name})`);
         else if (r.status !== 401 && r.status !== 403 && r.status !== 404)
           notes.push(refusedNote(`a forged token (${name})`, r.status, "401"));
       }

@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createContext, EVIDENCE_EXCERPT_CHARS, MAX_BODY_BYTES, MAX_CHECK_EVIDENCE_CHARS } from "./index.ts";
+import {
+  createContext,
+  EVIDENCE_EXCERPT_CHARS,
+  MAX_BODY_BYTES,
+  MAX_CHECK_EVIDENCE_CHARS,
+  MAX_JSON_CONTAINERS,
+} from "./index.ts";
 
 let server: Server;
 let baseUrl: string;
@@ -65,6 +71,12 @@ function handle(req: IncomingMessage, res: ServerResponse): void {
       res.write("[");
       stream(res, Buffer.from("[],".repeat(20_000)), n);
       return;
+    case "/nested-json": {
+      // Valid JSON: an array of n empty arrays (n + 1 containers), well under the byte cap.
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(`[${"[],".repeat(n - 1)}[]]`);
+      return;
+    }
     case "/exact-json": {
       // A JSON string literal of exactly n bytes.
       res.writeHead(200, { "content-type": "application/json" });
@@ -209,6 +221,19 @@ describe("ctx.request: bounded body reads (F15)", () => {
     expect(over.oversized).toBe(true);
     expect(over.json).toBeUndefined();
     expect(over.text.length).toBe(1000);
+  });
+
+  it("does not parse complete JSON with more arrays and objects than MAX_JSON_CONTAINERS", async () => {
+    const { ctx, evidence } = context();
+    const atLimit = await ctx.get(`/nested-json?n=${MAX_JSON_CONTAINERS - 1}`);
+    expect(atLimit.oversized).toBe(false);
+    expect(atLimit.json).toHaveLength(MAX_JSON_CONTAINERS - 1);
+    const over = await ctx.get(`/nested-json?n=${MAX_JSON_CONTAINERS}`);
+    expect(Buffer.byteLength(over.text)).toBeLessThan(MAX_BODY_BYTES);
+    expect(over.text.endsWith("[]]")).toBe(true); // complete, just not parsed
+    expect(over.oversized).toBe(true);
+    expect(over.json).toBeUndefined();
+    expect(evidence.at(-1)?.oversized).toBe(true);
   });
 
   it("counts a gzip bomb at its decompressed size", async () => {

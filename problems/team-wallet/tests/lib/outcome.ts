@@ -18,6 +18,11 @@ export function refusedNote(what: string, status: number, documented: string): s
   return `${seen}. Not a vulnerability: the property held; the status code is a contract matter, not part of this check`;
 }
 
+/** The answer was over the SDK's size limit (HttpResponse.oversized), so a leak in it could not be ruled out. */
+export function oversizedNote(what: string): string {
+  return `${what} got a response too large to inspect whole, so whether it leaked protected data could not be observed`;
+}
+
 export function unansweredNote(what: string, r: Pick<HttpResponse, "text">): string {
   return `${what} got no HTTP answer (${r.text.slice(0, 120)}), so its outcome could not be observed`;
 }
