@@ -292,7 +292,8 @@ async function runIntake(
   req: JudgeRequest,
 ): Promise<{ errors: string[]; analysis?: ComposeAnalysis; composeFile: string }> {
   let composeFile = "compose.yaml";
-  const repoErrors = checkManifest(await req.submission.listFiles());
+  const manifest = await req.submission.listFiles();
+  const repoErrors = checkManifest(manifest);
   if (repoErrors.length > 0) return { errors: repoErrors, composeFile };
   let text = await req.submission.readFile(composeFile);
   if (text === null) {
@@ -301,7 +302,7 @@ async function runIntake(
   }
   if (text === null) return { errors: ["compose.yaml not found at the repository root"], composeFile };
 
-  const analysis = analyzeCompose(text);
+  const analysis = analyzeCompose(text, manifest);
   const errors = [...analysis.errors];
   for (const [service, b] of Object.entries(analysis.builds)) {
     const path = posix.normalize(posix.join(b.context, b.dockerfile));

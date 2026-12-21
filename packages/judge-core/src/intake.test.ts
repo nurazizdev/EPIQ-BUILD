@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { analyzeCompose } from "./composeProfile.ts";
 import { checkManifest, manifestFromDir, readSubmissionFile, type SubmissionEntry } from "./intake.ts";
 
 const file = (path: string, size = 10): SubmissionEntry => ({ path, type: "file", size });
@@ -102,6 +103,31 @@ describe("manifestFromDir / readSubmissionFile", () => {
       expect(checkManifest(m, limits)[0]).toMatch(/more than 6 files and directories/);
     } finally {
       rmSync(hostile, { recursive: true, force: true });
+    }
+  });
+
+  it("gives analyzeCompose a manifest that pins build contexts to real directories (F14)", () => {
+    const repo = mkdtempSync(join(tmpdir(), "epiq-intake-decoy-"));
+    try {
+      // Decoys at the literal paths a remote or interpolated context would name.
+      mkdirSync(join(repo, "github.com", "attacker", "repo"), { recursive: true });
+      writeFileSync(join(repo, "github.com", "attacker", "repo", "Dockerfile"), "FROM node:24\n");
+      writeFileSync(join(repo, "${DF-Dockerfile.evil}"), "FROM node:24\n");
+      writeFileSync(join(repo, "Dockerfile"), "FROM node:24\n");
+      mkdirSync(join(repo, "api"));
+      writeFileSync(join(repo, "api", "Dockerfile"), "FROM node:24\n");
+      const m = manifestFromDir(repo, () => false);
+      expect(checkManifest(m)).toEqual([]);
+      const errors = (text: string) => analyzeCompose(text, m).errors.join("\n");
+      expect(errors("services:\n  app:\n    build: github.com/attacker/repo\n")).toMatch(/build context/);
+      expect(
+        errors('services:\n  app:\n    build: {context: ., dockerfile: "${DF-Dockerfile.evil}"}\n'),
+      ).toMatch(/interpolation/);
+      expect(errors("services:\n  app:\n    build: ./nope\n")).toMatch(/not a directory/);
+      expect(errors("services:\n  app:\n    build: ./api\n")).toBe("");
+      expect(errors("services:\n  app:\n    build: .\n")).toBe("");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
     }
   });
 
