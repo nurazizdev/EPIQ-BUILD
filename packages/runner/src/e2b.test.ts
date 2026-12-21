@@ -1,6 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { TargetSandbox } from "@epiq/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -26,6 +27,8 @@ import {
   TARGET_SETUP_COMMANDS,
   TESTER_EGRESS_PROBES,
   TESTER_SETUP_COMMANDS,
+  SCHEMATHESIS_CONSTRAINTS,
+  SCHEMATHESIS_VERSION,
   K6_SHA256,
   K6_URL,
   classifyEgressProbe,
@@ -562,5 +565,17 @@ describe("template size, uploads and template supply chain (F04, F09, G6)", () =
     const unpack = TESTER_SETUP_COMMANDS.findIndex((c) => c.startsWith("tar "));
     expect(check).toBeGreaterThan(-1);
     expect(unpack).toBeGreaterThan(check);
+  });
+
+  it("pins Schemathesis and its dependencies the same way as tester-image/Dockerfile", () => {
+    const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+    const dockerfile = readFileSync(join(repo, "tester-image", "Dockerfile"), "utf8");
+    const inDockerfile = new Set(dockerfile.match(/\b[A-Za-z][\w.-]*==[\w.]+/g) ?? []);
+    expect(inDockerfile).toEqual(
+      new Set([...SCHEMATHESIS_CONSTRAINTS, `schemathesis==${SCHEMATHESIS_VERSION}`]),
+    );
+    const steps = TESTER_SETUP_COMMANDS.join("\n");
+    for (const pin of SCHEMATHESIS_CONSTRAINTS) expect(steps).toContain(pin);
+    expect(steps).toContain(`-c /tmp/pins.txt schemathesis==${SCHEMATHESIS_VERSION}`);
   });
 });

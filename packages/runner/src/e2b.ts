@@ -787,8 +787,45 @@ export const K6_SHA256 = "5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a
  * is downloaded to a file and checked before it is unpacked. Still unpinned: Schemathesis's dependencies (no
  * hashes), the apt packages, and the node:24 base image (a tag, not a digest).
  */
+/**
+ * Schemathesis's dependencies, pinned to the versions it resolved to in tester-image (pip freeze, 2026-12-21),
+ * so a new upstream release can't change contract fuzzing between runs. tester-image/Dockerfile carries the
+ * same list (a test checks). Pinned by version, not by hash.
+ */
+export const SCHEMATHESIS_VERSION = "4.36.4";
+export const SCHEMATHESIS_CONSTRAINTS = [
+  "anyio==4.16.0",
+  "certifi==2026.11.20",
+  "charset-normalizer==3.5.3",
+  "click==8.5.1",
+  "graphql-core==3.3.2",
+  "harfile==0.7.1",
+  "hypothesis==6.177.1",
+  "hypothesis-graphql==0.13.7",
+  "idna==3.22",
+  "iniconfig==2.3.1",
+  "jsonschema_rs==0.66.1",
+  "markdown-it-py==4.4.0",
+  "MarkupSafe==3.0.4",
+  "mdurl==0.1.2",
+  "packaging==26.4",
+  "pluggy==1.7.0",
+  "Pygments==2.21.0",
+  "pyrate-limiter==4.6.0",
+  "pytest==9.2.0",
+  "PyYAML==6.0.5",
+  "requests==2.34.2",
+  "rich==15.0.0",
+  "sortedcontainers==2.4.0",
+  "tomli==2.5.0",
+  "typing_extensions==4.16.0",
+  "urllib3==2.8.1",
+  "Werkzeug==3.1.9",
+] as const;
+
 export const TESTER_SETUP_COMMANDS = [
-  "pip install --no-cache-dir --break-system-packages schemathesis==4.36.4",
+  `printf '%s\\n' ${SCHEMATHESIS_CONSTRAINTS.join(" ")} > /tmp/pins.txt`,
+  `pip install --no-cache-dir --break-system-packages -c /tmp/pins.txt schemathesis==${SCHEMATHESIS_VERSION}`,
   `curl -fsSL -o /tmp/k6.tar.gz ${K6_URL}`,
   `echo "${K6_SHA256}  /tmp/k6.tar.gz" | sha256sum -c -`,
   `tar -xzf /tmp/k6.tar.gz --strip-components=1 -C /usr/local/bin ${K6_ASSET}/k6`,
