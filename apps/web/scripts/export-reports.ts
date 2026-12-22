@@ -66,6 +66,9 @@ function scrub(s: string): string {
   // Public addresses (1.1.1.1, 8.8.8.8) stay: they are what the egress probes tried to reach.
   const PRIVATE_IP = String.raw`(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}`;
   return s
+    .replace(/("(?:password|token|access_token|refresh_token|api_key|secret)"\s*:\s*)"(?:[^"\\]|\\.)*"/gi, '$1"[REDACTED]"')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]")
+    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[REDACTED]")
     .replace(/,?\s*kernel "[^"]*"?/g, "")
     .replace(/https?:\/\/epiq-target-[a-z0-9]+(?::\d+)?/g, "http://app:8080")
     .replace(new RegExp(String.raw`https?://${PRIVATE_IP}(?::\d+)?`, "g"), "http://app:8080")
@@ -77,6 +80,7 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s
 
 // Fail the export, rather than publish, if a scrubbed string still looks like host or secret material.
 const FORBIDDEN = [
+  /\beyJ[\w-]+\.[\w-]+\.[\w-]+/,
   /EPIQ-(?:LOG)?CANARY/,
   /microsoft-standard/i,
   /\\Users\\/,
