@@ -1,0 +1,23 @@
+<!doctype html>
+<!--
+  Netlify Forms detection only. Netlify finds forms by parsing static HTML at deploy time, and the site's
+  real form is rendered by React, so this hidden copy declares the same form name and fields.
+  src/components/WaitlistForm.tsx posts to this file. Keep the field names in sync.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="robots" content="noindex" />
+    <title>Waitlist form</title>
+  </head>
+  <body>
+    <form name="waitlist" method="POST" data-netlify="true" netlify-honeypot="bot-field" hidden>
+      <input type="hidden" name="form-name" value="waitlist" />
+      <input name="bot-field" />
+      <input type="email" name="email" />
+      <input type="radio" name="role" value="builder" />
+      <input type="radio" name="role" value="company" />
+      <input type="text" name="organization" />
+    </form>
+  </body>
+</html>

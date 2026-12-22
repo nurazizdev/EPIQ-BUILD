@@ -1,0 +1,15 @@
+# Netlify builds the marketing site and report viewer in apps/web as a static export.
+# The judge itself (Docker sandboxes) does not run on Netlify.
+[build]
+  command = "pnpm --filter @epiq/web build"
+  publish = "apps/web/out"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"

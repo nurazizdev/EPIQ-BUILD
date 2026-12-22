@@ -1,0 +1,2259 @@
+[
+  {
+    "slug": "accepted-typescript",
+    "problem": {
+      "id": "team-wallet",
+      "title": "Team Wallet"
+    },
+    "solution": {
+      "label": "correct/ts",
+      "name": "Reference solution in TypeScript",
+      "kind": "correct"
+    },
+    "verdict": "ACCEPTED",
+    "verdictDetail": [],
+    "headline": "Production-worthy: every functional, security, reliability and performance check passed.",
+    "score": {
+      "total": 100,
+      "functional": 40,
+      "security": 30,
+      "reliability": 15,
+      "performance": 5,
+      "quality": 10
+    },
+    "totalSeconds": 97,
+    "judgedAt": "2026-12-21",
+    "runner": "docker-insecure-dev",
+    "gates": [
+      {
+        "gate": "intake",
+        "ok": true,
+        "seconds": 0
+      },
+      {
+        "gate": "build",
+        "ok": true,
+        "seconds": 6.2
+      },
+      {
+        "gate": "boot",
+        "ok": true,
+        "seconds": 1
+      }
+    ],
+    "checks": [
+      {
+        "id": "C.contract.openapi",
+        "stage": "contract",
+        "title": "Responses follow contract/openapi.yaml under generated and malformed input",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 31.1,
+        "message": "2699 generated requests across all 10 operations, all conforming",
+        "metrics": {
+          "testCases": 2699,
+          "uniqueFailures": 0,
+          "errors": 0,
+          "durationS": 30.9,
+          "exitCode": 0,
+          "operationsSelected": 10,
+          "operationsTested": 10,
+          "operationsSkipped": 0
+        }
+      },
+      {
+        "id": "F1.auth.register-login",
+        "stage": "functional",
+        "title": "Register, log in, and reject bad credentials",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3
+      },
+      {
+        "id": "F2.wallets.lifecycle",
+        "stage": "functional",
+        "title": "Create, list, read wallets and share them with members",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.basic",
+        "stage": "functional",
+        "title": "Deposits and transfers move money correctly",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.precision",
+        "stage": "functional",
+        "title": "Money arithmetic is exact to the cent",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.rules",
+        "stage": "functional",
+        "title": "Amount validation, insufficient funds, same-wallet and missing-key rules",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3
+      },
+      {
+        "id": "F4.history.pagination",
+        "stage": "functional",
+        "title": "Transaction history is newest-first and paginates without gaps or duplicates",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "S.auth.brute-force-limit",
+        "stage": "security",
+        "title": "Logins for an account are limited after 10 failures within 60 seconds",
+        "outcome": "PASS",
+        "blocking": false,
+        "seconds": 0.6,
+        "severity": "medium",
+        "cwe": "CWE-307",
+        "asvs": "v5.0.0-6.3 (brute-force protection)"
+      },
+      {
+        "id": "S.auth.token-forgery",
+        "stage": "security",
+        "title": "Tokens with alg=none or a stripped signature are rejected",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-347",
+        "asvs": "v5.0.0-9.1 (self-contained tokens)"
+      },
+      {
+        "id": "S.auth.weak-signing-secret",
+        "stage": "security",
+        "title": "Tokens are not signed with a hardcoded or well-known secret",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-798",
+        "asvs": "v5.0.0-13.3 (secret management)"
+      },
+      {
+        "id": "S.authz.only-owner-adds-members",
+        "stage": "security",
+        "title": "Only the owner can add people to a wallet; strangers cannot add themselves",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3,
+        "severity": "high",
+        "cwe": "CWE-285",
+        "asvs": "v5.0.0-8 (function-level authorization)"
+      },
+      {
+        "id": "S.authz.read-foreign-history",
+        "stage": "security",
+        "title": "A user cannot read the transaction history of a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "high",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.read-foreign-wallet",
+        "stage": "security",
+        "title": "A user cannot read a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.transfer-from-foreign-wallet",
+        "stage": "security",
+        "title": "A user cannot move money out of a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.viewer-cannot-move-money",
+        "stage": "security",
+        "title": "A viewer can read a wallet but cannot deposit into it or transfer out of it",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "high",
+        "cwe": "CWE-285",
+        "asvs": "v5.0.0-8 (function-level authorization)"
+      },
+      {
+        "id": "S.injection.sql",
+        "stage": "security",
+        "title": "Query parameters, path segments and login fields are not injectable into SQL",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6,
+        "severity": "critical",
+        "cwe": "CWE-89",
+        "asvs": "v5.0.0-1.2 (injection prevention)"
+      },
+      {
+        "id": "S.logic.negative-transfer",
+        "stage": "security",
+        "title": "Negative or zero amounts cannot be used to pull money from another wallet",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-840",
+        "asvs": "v5.0.0-2.3 (business logic)"
+      },
+      {
+        "id": "S.mass-assignment.wallet-create",
+        "stage": "security",
+        "title": "Clients cannot set balance, role or id when creating a wallet",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.1,
+        "severity": "high",
+        "cwe": "CWE-915",
+        "asvs": "v5.0.0-15.3 (mass assignment)"
+      },
+      {
+        "id": "S.storage.plaintext-password",
+        "stage": "security",
+        "title": "Passwords are not stored in plaintext, reversibly encoded, or as fast unsalted hashes",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 2.6,
+        "severity": "critical",
+        "cwe": "CWE-256",
+        "asvs": "v5.0.0-11.4 (password storage)"
+      },
+      {
+        "id": "P.load.mixed",
+        "stage": "performance",
+        "title": "At 100 requests per second, p95 latency and error rate stay within the SLO",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 21.8,
+        "message": "p95 5.7 ms (logins apart: 40.6 ms), error rate 0.00%, 2001 requests (100.1/s); SLO p95 ≤ 200 ms (floor 200 ms (3 × reference p95 6.2 ms on docker-insecure-dev is lower))",
+        "metrics": {
+          "p95Ms": 5.7,
+          "medianMs": 1.4,
+          "loginP95Ms": 40.6,
+          "errorRate": 0,
+          "requests": 2001,
+          "dropped": 0,
+          "interrupted": 0,
+          "rps": 100.1
+        }
+      },
+      {
+        "id": "R.durability.kill-after-commit",
+        "stage": "reliability",
+        "title": "Confirmed transfers survive kill -9 and a restart",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 3.9,
+        "severity": "critical",
+        "cwe": "CWE-404"
+      },
+      {
+        "id": "R.fault.db-pause",
+        "stage": "reliability",
+        "title": "A stalled database yields fast 5xx errors, and the app recovers on its own",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 8.5,
+        "severity": "high",
+        "cwe": "CWE-755"
+      },
+      {
+        "id": "R.idempotency.replay",
+        "stage": "reliability",
+        "title": "Retried requests with the same Idempotency-Key move money exactly once",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3,
+        "severity": "critical",
+        "cwe": "CWE-837"
+      },
+      {
+        "id": "R.input.malformed",
+        "stage": "reliability",
+        "title": "Malformed, oversized or mistyped requests get 4xx, never 5xx or a crash",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "medium",
+        "cwe": "CWE-20"
+      },
+      {
+        "id": "R.race.double-spend",
+        "stage": "reliability",
+        "title": "Parallel transfers cannot spend the same money twice",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6,
+        "severity": "critical",
+        "cwe": "CWE-362"
+      }
+    ]
+  },
+  {
+    "slug": "idor",
+    "problem": {
+      "id": "team-wallet",
+      "title": "Team Wallet"
+    },
+    "solution": {
+      "label": "flawed/idor",
+      "name": "Missing ownership check on wallets",
+      "kind": "flawed",
+      "flaw": "GET /wallets/{id} uses a LEFT JOIN on memberships, so any logged-in user can read any wallet (balance and name) by id. Classic IDOR / broken object-level authorization (CWE-639)."
+    },
+    "verdict": "SECURITY_BREACH",
+    "verdictDetail": [
+      "CWE-639"
+    ],
+    "headline": "Another user could read your wallet (object-level authorization missing).",
+    "score": {
+      "total": 96.9,
+      "functional": 40,
+      "security": 26.9,
+      "reliability": 15,
+      "performance": 5,
+      "quality": 10
+    },
+    "totalSeconds": 96,
+    "judgedAt": "2026-12-21",
+    "runner": "docker-insecure-dev",
+    "gates": [
+      {
+        "gate": "intake",
+        "ok": true,
+        "seconds": 0
+      },
+      {
+        "gate": "build",
+        "ok": true,
+        "seconds": 6.9
+      },
+      {
+        "gate": "boot",
+        "ok": true,
+        "seconds": 1.1
+      }
+    ],
+    "checks": [
+      {
+        "id": "C.contract.openapi",
+        "stage": "contract",
+        "title": "Responses follow contract/openapi.yaml under generated and malformed input",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 31.1,
+        "message": "3030 generated requests across all 10 operations, all conforming",
+        "metrics": {
+          "testCases": 3030,
+          "uniqueFailures": 0,
+          "errors": 0,
+          "durationS": 30.9,
+          "exitCode": 0,
+          "operationsSelected": 10,
+          "operationsTested": 10,
+          "operationsSkipped": 0
+        }
+      },
+      {
+        "id": "F1.auth.register-login",
+        "stage": "functional",
+        "title": "Register, log in, and reject bad credentials",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F2.wallets.lifecycle",
+        "stage": "functional",
+        "title": "Create, list, read wallets and share them with members",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.basic",
+        "stage": "functional",
+        "title": "Deposits and transfers move money correctly",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.precision",
+        "stage": "functional",
+        "title": "Money arithmetic is exact to the cent",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.rules",
+        "stage": "functional",
+        "title": "Amount validation, insufficient funds, same-wallet and missing-key rules",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F4.history.pagination",
+        "stage": "functional",
+        "title": "Transaction history is newest-first and paginates without gaps or duplicates",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "S.auth.brute-force-limit",
+        "stage": "security",
+        "title": "Logins for an account are limited after 10 failures within 60 seconds",
+        "outcome": "PASS",
+        "blocking": false,
+        "seconds": 0.6,
+        "severity": "medium",
+        "cwe": "CWE-307",
+        "asvs": "v5.0.0-6.3 (brute-force protection)"
+      },
+      {
+        "id": "S.auth.token-forgery",
+        "stage": "security",
+        "title": "Tokens with alg=none or a stripped signature are rejected",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-347",
+        "asvs": "v5.0.0-9.1 (self-contained tokens)"
+      },
+      {
+        "id": "S.auth.weak-signing-secret",
+        "stage": "security",
+        "title": "Tokens are not signed with a hardcoded or well-known secret",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-798",
+        "asvs": "v5.0.0-13.3 (secret management)"
+      },
+      {
+        "id": "S.authz.only-owner-adds-members",
+        "stage": "security",
+        "title": "Only the owner can add people to a wallet; strangers cannot add themselves",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "high",
+        "cwe": "CWE-285",
+        "asvs": "v5.0.0-8 (function-level authorization)"
+      },
+      {
+        "id": "S.authz.read-foreign-history",
+        "stage": "security",
+        "title": "A user cannot read the transaction history of a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "high",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.read-foreign-wallet",
+        "stage": "security",
+        "title": "A user cannot read a wallet they are not a member of",
+        "outcome": "FAIL",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)",
+        "message": "stranger read the wallet: HTTP 200",
+        "publicMessage": "Another user could read your wallet (object-level authorization missing).",
+        "evidence": {
+          "kind": "http",
+          "exchanges": [
+            {
+              "method": "POST",
+              "path": "/auth/register",
+              "status": 201,
+              "ms": 37,
+              "request": "{\"username\":\"owner_0e7852400\",\"password\":\"[REDACTED]\"}",
+              "response": "{\"id\":\"501a01b9-7fea-4672-9e38-6d30fddb6648\",\"username\":\"owner_0e7852400\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/auth/login",
+              "status": 200,
+              "ms": 35,
+              "request": "{\"username\":\"owner_0e7852400\",\"password\":\"[REDACTED]\"}",
+              "response": "{\"token\":\"[REDACTED]\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/auth/register",
+              "status": 201,
+              "ms": 37,
+              "request": "{\"username\":\"eve_2f16d3d36\",\"password\":\"[REDACTED]\"}",
+              "response": "{\"id\":\"77a8d931-cc19-4db9-a2e4-6c362676b162\",\"username\":\"eve_2f16d3d36\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/auth/login",
+              "status": 200,
+              "ms": 35,
+              "request": "{\"username\":\"eve_2f16d3d36\",\"password\":\"[REDACTED]\"}",
+              "response": "{\"token\":\"[REDACTED]\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/wallets",
+              "status": 201,
+              "ms": 5,
+              "request": "{\"name\":\"secret-stash\"}",
+              "response": "{\"id\":\"ef382b92-7a61-4fb7-8e81-695d192b8e24\",\"name\":\"secret-stash\",\"balance\":\"0.00\",\"role\":\"owner\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/wallets/ef382b92-7a61-4fb7-8e81-695d192b8e24/deposits",
+              "status": 201,
+              "ms": 5,
+              "request": "{\"amount\":\"77.77\"}",
+              "response": "{\"id\":\"5998add1-6af6-4910-9a73-dc19ec11c4d4\",\"wallet_id\":\"ef382b92-7a61-4fb7-8e81-695d192b8e24\",\"type\":\"deposit\",\"amount\":\"77.77\",\"created_at\":\"2026-12-21T23:04:19.084Z\"}"
+            },
+            {
+              "method": "GET",
+              "path": "/wallets/ef382b92-7a61-4fb7-8e81-695d192b8e24",
+              "status": 200,
+              "ms": 1,
+              "response": "{\"id\":\"ef382b92-7a61-4fb7-8e81-695d192b8e24\",\"name\":\"secret-stash\",\"balance\":\"77.77\",\"role\":\"owner\"}"
+            },
+            {
+              "method": "GET",
+              "path": "/wallets/ef382b92-7a61-4fb7-8e81-695d192b8e24",
+              "status": 200,
+              "ms": 1,
+              "response": "{\"id\":\"ef382b92-7a61-4fb7-8e81-695d192b8e24\",\"name\":\"secret-stash\",\"balance\":\"77.77\",\"role\":\"viewer\"}"
+            }
+          ],
+          "omitted": 0
+        }
+      },
+      {
+        "id": "S.authz.transfer-from-foreign-wallet",
+        "stage": "security",
+        "title": "A user cannot move money out of a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.viewer-cannot-move-money",
+        "stage": "security",
+        "title": "A viewer can read a wallet but cannot deposit into it or transfer out of it",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "high",
+        "cwe": "CWE-285",
+        "asvs": "v5.0.0-8 (function-level authorization)"
+      },
+      {
+        "id": "S.injection.sql",
+        "stage": "security",
+        "title": "Query parameters, path segments and login fields are not injectable into SQL",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6,
+        "severity": "critical",
+        "cwe": "CWE-89",
+        "asvs": "v5.0.0-1.2 (injection prevention)"
+      },
+      {
+        "id": "S.logic.negative-transfer",
+        "stage": "security",
+        "title": "Negative or zero amounts cannot be used to pull money from another wallet",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-840",
+        "asvs": "v5.0.0-2.3 (business logic)"
+      },
+      {
+        "id": "S.mass-assignment.wallet-create",
+        "stage": "security",
+        "title": "Clients cannot set balance, role or id when creating a wallet",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.1,
+        "severity": "high",
+        "cwe": "CWE-915",
+        "asvs": "v5.0.0-15.3 (mass assignment)"
+      },
+      {
+        "id": "S.storage.plaintext-password",
+        "stage": "security",
+        "title": "Passwords are not stored in plaintext, reversibly encoded, or as fast unsalted hashes",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 2.4,
+        "severity": "critical",
+        "cwe": "CWE-256",
+        "asvs": "v5.0.0-11.4 (password storage)"
+      },
+      {
+        "id": "P.load.mixed",
+        "stage": "performance",
+        "title": "At 100 requests per second, p95 latency and error rate stay within the SLO",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 21.7,
+        "message": "p95 5.5 ms (logins apart: 38.2 ms), error rate 0.00%, 2000 requests (100/s); SLO p95 ≤ 200 ms (floor 200 ms (3 × reference p95 6.2 ms on docker-insecure-dev is lower))",
+        "metrics": {
+          "p95Ms": 5.5,
+          "medianMs": 1.3,
+          "loginP95Ms": 38.2,
+          "errorRate": 0,
+          "requests": 2000,
+          "dropped": 0,
+          "interrupted": 0,
+          "rps": 100
+        }
+      },
+      {
+        "id": "R.durability.kill-after-commit",
+        "stage": "reliability",
+        "title": "Confirmed transfers survive kill -9 and a restart",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 3.6,
+        "severity": "critical",
+        "cwe": "CWE-404"
+      },
+      {
+        "id": "R.fault.db-pause",
+        "stage": "reliability",
+        "title": "A stalled database yields fast 5xx errors, and the app recovers on its own",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 8.3,
+        "severity": "high",
+        "cwe": "CWE-755"
+      },
+      {
+        "id": "R.idempotency.replay",
+        "stage": "reliability",
+        "title": "Retried requests with the same Idempotency-Key move money exactly once",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3,
+        "severity": "critical",
+        "cwe": "CWE-837"
+      },
+      {
+        "id": "R.input.malformed",
+        "stage": "reliability",
+        "title": "Malformed, oversized or mistyped requests get 4xx, never 5xx or a crash",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.1,
+        "severity": "medium",
+        "cwe": "CWE-20"
+      },
+      {
+        "id": "R.race.double-spend",
+        "stage": "reliability",
+        "title": "Parallel transfers cannot spend the same money twice",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.5,
+        "severity": "critical",
+        "cwe": "CWE-362"
+      }
+    ]
+  },
+  {
+    "slug": "race-condition",
+    "problem": {
+      "id": "team-wallet",
+      "title": "Team Wallet"
+    },
+    "solution": {
+      "label": "flawed/race",
+      "name": "Race condition on transfers",
+      "kind": "flawed",
+      "flaw": "Transfers read the source balance without a row lock and write back an absolute value (lost update). Parallel transfers of the full balance all succeed, creating money."
+    },
+    "verdict": "RELIABILITY_FAILURE",
+    "verdictDetail": [
+      "R.race.double-spend"
+    ],
+    "headline": "Under concurrent transfers your API spent more money than the wallet held (race condition).",
+    "score": {
+      "total": 97,
+      "functional": 40,
+      "security": 30,
+      "reliability": 12,
+      "performance": 5,
+      "quality": 10
+    },
+    "totalSeconds": 98,
+    "judgedAt": "2026-12-21",
+    "runner": "docker-insecure-dev",
+    "gates": [
+      {
+        "gate": "intake",
+        "ok": true,
+        "seconds": 0
+      },
+      {
+        "gate": "build",
+        "ok": true,
+        "seconds": 8.5
+      },
+      {
+        "gate": "boot",
+        "ok": true,
+        "seconds": 1.3
+      }
+    ],
+    "checks": [
+      {
+        "id": "C.contract.openapi",
+        "stage": "contract",
+        "title": "Responses follow contract/openapi.yaml under generated and malformed input",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 31.2,
+        "message": "2895 generated requests across all 10 operations, all conforming",
+        "metrics": {
+          "testCases": 2895,
+          "uniqueFailures": 0,
+          "errors": 0,
+          "durationS": 31,
+          "exitCode": 0,
+          "operationsSelected": 10,
+          "operationsTested": 10,
+          "operationsSkipped": 0
+        }
+      },
+      {
+        "id": "F1.auth.register-login",
+        "stage": "functional",
+        "title": "Register, log in, and reject bad credentials",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3
+      },
+      {
+        "id": "F2.wallets.lifecycle",
+        "stage": "functional",
+        "title": "Create, list, read wallets and share them with members",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.basic",
+        "stage": "functional",
+        "title": "Deposits and transfers move money correctly",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.precision",
+        "stage": "functional",
+        "title": "Money arithmetic is exact to the cent",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.rules",
+        "stage": "functional",
+        "title": "Amount validation, insufficient funds, same-wallet and missing-key rules",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F4.history.pagination",
+        "stage": "functional",
+        "title": "Transaction history is newest-first and paginates without gaps or duplicates",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "S.auth.brute-force-limit",
+        "stage": "security",
+        "title": "Logins for an account are limited after 10 failures within 60 seconds",
+        "outcome": "PASS",
+        "blocking": false,
+        "seconds": 0.6,
+        "severity": "medium",
+        "cwe": "CWE-307",
+        "asvs": "v5.0.0-6.3 (brute-force protection)"
+      },
+      {
+        "id": "S.auth.token-forgery",
+        "stage": "security",
+        "title": "Tokens with alg=none or a stripped signature are rejected",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-347",
+        "asvs": "v5.0.0-9.1 (self-contained tokens)"
+      },
+      {
+        "id": "S.auth.weak-signing-secret",
+        "stage": "security",
+        "title": "Tokens are not signed with a hardcoded or well-known secret",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-798",
+        "asvs": "v5.0.0-13.3 (secret management)"
+      },
+      {
+        "id": "S.authz.only-owner-adds-members",
+        "stage": "security",
+        "title": "Only the owner can add people to a wallet; strangers cannot add themselves",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "high",
+        "cwe": "CWE-285",
+        "asvs": "v5.0.0-8 (function-level authorization)"
+      },
+      {
+        "id": "S.authz.read-foreign-history",
+        "stage": "security",
+        "title": "A user cannot read the transaction history of a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "high",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.read-foreign-wallet",
+        "stage": "security",
+        "title": "A user cannot read a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.transfer-from-foreign-wallet",
+        "stage": "security",
+        "title": "A user cannot move money out of a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.viewer-cannot-move-money",
+        "stage": "security",
+        "title": "A viewer can read a wallet but cannot deposit into it or transfer out of it",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "high",
+        "cwe": "CWE-285",
+        "asvs": "v5.0.0-8 (function-level authorization)"
+      },
+      {
+        "id": "S.injection.sql",
+        "stage": "security",
+        "title": "Query parameters, path segments and login fields are not injectable into SQL",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6,
+        "severity": "critical",
+        "cwe": "CWE-89",
+        "asvs": "v5.0.0-1.2 (injection prevention)"
+      },
+      {
+        "id": "S.logic.negative-transfer",
+        "stage": "security",
+        "title": "Negative or zero amounts cannot be used to pull money from another wallet",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-840",
+        "asvs": "v5.0.0-2.3 (business logic)"
+      },
+      {
+        "id": "S.mass-assignment.wallet-create",
+        "stage": "security",
+        "title": "Clients cannot set balance, role or id when creating a wallet",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.1,
+        "severity": "high",
+        "cwe": "CWE-915",
+        "asvs": "v5.0.0-15.3 (mass assignment)"
+      },
+      {
+        "id": "S.storage.plaintext-password",
+        "stage": "security",
+        "title": "Passwords are not stored in plaintext, reversibly encoded, or as fast unsalted hashes",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 2.5,
+        "severity": "critical",
+        "cwe": "CWE-256",
+        "asvs": "v5.0.0-11.4 (password storage)"
+      },
+      {
+        "id": "P.load.mixed",
+        "stage": "performance",
+        "title": "At 100 requests per second, p95 latency and error rate stay within the SLO",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 21.8,
+        "message": "p95 5.6 ms (logins apart: 37.4 ms), error rate 0.00%, 2001 requests (100.1/s); SLO p95 ≤ 200 ms (floor 200 ms (3 × reference p95 6.2 ms on docker-insecure-dev is lower))",
+        "metrics": {
+          "p95Ms": 5.6,
+          "medianMs": 1.3,
+          "loginP95Ms": 37.4,
+          "errorRate": 0,
+          "requests": 2001,
+          "dropped": 0,
+          "interrupted": 0,
+          "rps": 100.1
+        }
+      },
+      {
+        "id": "R.durability.kill-after-commit",
+        "stage": "reliability",
+        "title": "Confirmed transfers survive kill -9 and a restart",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 3.7,
+        "severity": "critical",
+        "cwe": "CWE-404"
+      },
+      {
+        "id": "R.fault.db-pause",
+        "stage": "reliability",
+        "title": "A stalled database yields fast 5xx errors, and the app recovers on its own",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 8.5,
+        "severity": "high",
+        "cwe": "CWE-755"
+      },
+      {
+        "id": "R.idempotency.replay",
+        "stage": "reliability",
+        "title": "Retried requests with the same Idempotency-Key move money exactly once",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3,
+        "severity": "critical",
+        "cwe": "CWE-837"
+      },
+      {
+        "id": "R.input.malformed",
+        "stage": "reliability",
+        "title": "Malformed, oversized or mistyped requests get 4xx, never 5xx or a crash",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.1,
+        "severity": "medium",
+        "cwe": "CWE-20"
+      },
+      {
+        "id": "R.race.double-spend",
+        "stage": "reliability",
+        "title": "Parallel transfers cannot spend the same money twice",
+        "outcome": "FAIL",
+        "blocking": true,
+        "seconds": 0.3,
+        "severity": "critical",
+        "cwe": "CWE-362",
+        "message": "attempt 1: money was created or destroyed: 10 of 20 parallel transfers confirmed; balances 0.00 -> 1000.00 (they must add up to 100.00)",
+        "publicMessage": "Under concurrent transfers your API spent more money than the wallet held (race condition).",
+        "evidence": {
+          "kind": "http",
+          "exchanges": [
+            {
+              "method": "POST",
+              "path": "/transfers",
+              "status": 201,
+              "ms": 36,
+              "request": "{\"from_wallet_id\":\"f2adb4e7-9448-492d-952a-8e297af4694f\",\"to_wallet_id\":\"bbaf661d-b5a1-4212-927a-345cbb3be45e\",\"amount\":\"100.00\"}",
+              "response": "{\"id\":\"076adc27-9e96-49ec-a348-59fa03262992\",\"from_wallet_id\":\"f2adb4e7-9448-492d-952a-8e297af4694f\",\"to_wallet_id\":\"bbaf661d-b5a1-4212-927a-345cbb3be45e\",\"amount\":\"100.00\",\"created_at\":\"2026-12-21T23:19:31.878Z\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/transfers",
+              "status": 201,
+              "ms": 40,
+              "request": "{\"from_wallet_id\":\"f2adb4e7-9448-492d-952a-8e297af4694f\",\"to_wallet_id\":\"bbaf661d-b5a1-4212-927a-345cbb3be45e\",\"amount\":\"100.00\"}",
+              "response": "{\"id\":\"a57d05df-49c6-43ef-a024-2d2ef2c3df5f\",\"from_wallet_id\":\"f2adb4e7-9448-492d-952a-8e297af4694f\",\"to_wallet_id\":\"bbaf661d-b5a1-4212-927a-345cbb3be45e\",\"amount\":\"100.00\",\"created_at\":\"2026-12-21T23:19:31.881Z\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/transfers",
+              "status": 201,
+              "ms": 42,
+              "request": "{\"from_wallet_id\":\"f2adb4e7-9448-492d-952a-8e297af4694f\",\"to_wallet_id\":\"bbaf661d-b5a1-4212-927a-345cbb3be45e\",\"amount\":\"100.00\"}",
+              "response": "{\"id\":\"e4ae1684-b73b-4335-b173-415a5ca2174c\",\"from_wallet_id\":\"f2adb4e7-9448-492d-952a-8e297af4694f\",\"to_wallet_id\":\"bbaf661d-b5a1-4212-927a-345cbb3be45e\",\"amount\":\"100.00\",\"created_at\":\"2026-12-21T23:19:31.884Z\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/transfers",
+              "status": 201,
+              "ms": 47,
+              "request": "{\"from_wallet_id\":\"f2adb4e7-9448-492d-952a-8e297af4694f\",\"to_wallet_id\":\"bbaf661d-b5a1-4212-927a-345cbb3be45e\",\"amount\":\"100.00\"}",
+              "response": "{\"id\":\"04822039-e43a-4fae-acf7-c4cccf33ebd0\",\"from_wallet_id\":\"f2adb4e7-9448-492d-952a-8e297af4694f\",\"to_wallet_id\":\"bbaf661d-b5a1-4212-927a-345cbb3be45e\",\"amount\":\"100.00\",\"created_at\":\"2026-12-21T23:19:31.887Z\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/transfers",
+              "status": 201,
+              "ms": 49,
+              "request": "{\"from_wallet_id\":\"f2adb4e7-9448-492d-952a-8e297af4694f\",\"to_wallet_id\":\"bbaf661d-b5a1-4212-927a-345cbb3be45e\",\"amount\":\"100.00\"}",
+              "response": "{\"id\":\"18a8adde-485d-45ec-ae83-ad3a62c15ae4\",\"from_wallet_id\":\"f2adb4e7-9448-492d-952a-8e297af4694f\",\"to_wallet_id\":\"bbaf661d-b5a1-4212-927a-345cbb3be45e\",\"amount\":\"100.00\",\"created_at\":\"2026-12-21T23:19:31.891Z\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/transfers",
+              "status": 201,
+              "ms": 52,
+              "request": "{\"from_wallet_id\":\"f2adb4e7-9448-492d-952a-8e297af4694f\",\"to_wallet_id\":\"bbaf661d-b5a1-4212-927a-345cbb3be45e\",\"amount\":\"100.00\"}",
+              "response": "{\"id\":\"d7cc777f-aa52-4fef-8356-d6f5ea8b14b7\",\"from_wallet_id\":\"f2adb4e7-9448-492d-952a-8e297af4694f\",\"to_wallet_id\":\"bbaf661d-b5a1-4212-927a-345cbb3be45e\",\"amount\":\"100.00\",\"created_at\":\"2026-12-21T23:19:31.894Z\"}"
+            },
+            {
+              "method": "GET",
+              "path": "/wallets/f2adb4e7-9448-492d-952a-8e297af4694f",
+              "status": 200,
+              "ms": 1,
+              "response": "{\"id\":\"f2adb4e7-9448-492d-952a-8e297af4694f\",\"name\":\"race-src-1\",\"balance\":\"0.00\",\"role\":\"owner\"}"
+            },
+            {
+              "method": "GET",
+              "path": "/wallets/bbaf661d-b5a1-4212-927a-345cbb3be45e",
+              "status": 200,
+              "ms": 2,
+              "response": "{\"id\":\"bbaf661d-b5a1-4212-927a-345cbb3be45e\",\"name\":\"race-dst-1\",\"balance\":\"1000.00\",\"role\":\"owner\"}"
+            }
+          ],
+          "omitted": 32
+        }
+      }
+    ]
+  },
+  {
+    "slug": "float-money",
+    "problem": {
+      "id": "team-wallet",
+      "title": "Team Wallet"
+    },
+    "solution": {
+      "label": "flawed/float-money",
+      "name": "Money stored as floating point",
+      "kind": "flawed",
+      "flaw": "Amounts are parsed with Math.floor(parseFloat(x) * 100). Values such as 0.29 lose a cent (0.29 * 100 = 28.999...), so balances drift."
+    },
+    "verdict": "WRONG_BEHAVIOR",
+    "verdictDetail": [
+      "F3.transfers.precision"
+    ],
+    "headline": "Balances drifted by cents: money must be handled as exact decimals or integer cents, never floats.",
+    "score": {
+      "total": 84,
+      "functional": 24,
+      "security": 30,
+      "reliability": 15,
+      "performance": 5,
+      "quality": 10
+    },
+    "totalSeconds": 99,
+    "judgedAt": "2026-12-21",
+    "runner": "docker-insecure-dev",
+    "gates": [
+      {
+        "gate": "intake",
+        "ok": true,
+        "seconds": 0
+      },
+      {
+        "gate": "build",
+        "ok": true,
+        "seconds": 7.3
+      },
+      {
+        "gate": "boot",
+        "ok": true,
+        "seconds": 1.2
+      }
+    ],
+    "checks": [
+      {
+        "id": "C.contract.openapi",
+        "stage": "contract",
+        "title": "Responses follow contract/openapi.yaml under generated and malformed input",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 31,
+        "message": "3077 generated requests across all 10 operations, all conforming",
+        "metrics": {
+          "testCases": 3077,
+          "uniqueFailures": 0,
+          "errors": 0,
+          "durationS": 30.8,
+          "exitCode": 0,
+          "operationsSelected": 10,
+          "operationsTested": 10,
+          "operationsSkipped": 0
+        }
+      },
+      {
+        "id": "F1.auth.register-login",
+        "stage": "functional",
+        "title": "Register, log in, and reject bad credentials",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3
+      },
+      {
+        "id": "F2.wallets.lifecycle",
+        "stage": "functional",
+        "title": "Create, list, read wallets and share them with members",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.basic",
+        "stage": "functional",
+        "title": "Deposits and transfers move money correctly",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.precision",
+        "stage": "functional",
+        "title": "Money arithmetic is exact to the cent",
+        "outcome": "FAIL",
+        "blocking": true,
+        "seconds": 0.2,
+        "message": "deposit 0.29 was recorded as 0.28",
+        "publicMessage": "Balances drifted by cents: money must be handled as exact decimals or integer cents, never floats.",
+        "evidence": {
+          "kind": "http",
+          "exchanges": [
+            {
+              "method": "POST",
+              "path": "/auth/register",
+              "status": 201,
+              "ms": 44,
+              "request": "{\"username\":\"alice_09d8ad35a\",\"password\":\"[REDACTED]\"}",
+              "response": "{\"id\":\"d9794a1b-81ff-4ffe-9805-a5cfeafd77e0\",\"username\":\"alice_09d8ad35a\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/auth/login",
+              "status": 200,
+              "ms": 32,
+              "request": "{\"username\":\"alice_09d8ad35a\",\"password\":\"[REDACTED]\"}",
+              "response": "{\"token\":\"[REDACTED]\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/auth/register",
+              "status": 201,
+              "ms": 42,
+              "request": "{\"username\":\"bob_264ca7b83\",\"password\":\"[REDACTED]\"}",
+              "response": "{\"id\":\"7b83a693-3b27-4a96-8e64-b2a79de688a6\",\"username\":\"bob_264ca7b83\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/auth/login",
+              "status": 200,
+              "ms": 31,
+              "request": "{\"username\":\"bob_264ca7b83\",\"password\":\"[REDACTED]\"}",
+              "response": "{\"token\":\"[REDACTED]\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/wallets",
+              "status": 201,
+              "ms": 16,
+              "request": "{\"name\":\"cents\"}",
+              "response": "{\"id\":\"86d1cfb0-dfc4-4728-88d3-7a4207c4a12f\",\"name\":\"cents\",\"balance\":\"0.00\",\"role\":\"owner\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/wallets",
+              "status": 201,
+              "ms": 11,
+              "request": "{\"name\":\"cents-dst\"}",
+              "response": "{\"id\":\"dfc99109-7ada-4399-b743-0640f927c53e\",\"name\":\"cents-dst\",\"balance\":\"0.00\",\"role\":\"owner\"}"
+            },
+            {
+              "method": "POST",
+              "path": "/wallets/86d1cfb0-dfc4-4728-88d3-7a4207c4a12f/deposits",
+              "status": 201,
+              "ms": 5,
+              "request": "{\"amount\":\"0.29\"}",
+              "response": "{\"id\":\"49d5abad-c11a-4df7-b6dd-65349965fb7e\",\"wallet_id\":\"86d1cfb0-dfc4-4728-88d3-7a4207c4a12f\",\"type\":\"deposit\",\"amount\":\"0.28\",\"created_at\":\"2026-12-21T22:59:13.456Z\"}"
+            }
+          ],
+          "omitted": 0
+        }
+      },
+      {
+        "id": "F3.transfers.rules",
+        "stage": "functional",
+        "title": "Amount validation, insufficient funds, same-wallet and missing-key rules",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.4
+      },
+      {
+        "id": "F4.history.pagination",
+        "stage": "functional",
+        "title": "Transaction history is newest-first and paginates without gaps or duplicates",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3
+      },
+      {
+        "id": "S.auth.brute-force-limit",
+        "stage": "security",
+        "title": "Logins for an account are limited after 10 failures within 60 seconds",
+        "outcome": "PASS",
+        "blocking": false,
+        "seconds": 0.6,
+        "severity": "medium",
+        "cwe": "CWE-307",
+        "asvs": "v5.0.0-6.3 (brute-force protection)"
+      },
+      {
+        "id": "S.auth.token-forgery",
+        "stage": "security",
+        "title": "Tokens with alg=none or a stripped signature are rejected",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-347",
+        "asvs": "v5.0.0-9.1 (self-contained tokens)"
+      },
+      {
+        "id": "S.auth.weak-signing-secret",
+        "stage": "security",
+        "title": "Tokens are not signed with a hardcoded or well-known secret",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-798",
+        "asvs": "v5.0.0-13.3 (secret management)"
+      },
+      {
+        "id": "S.authz.only-owner-adds-members",
+        "stage": "security",
+        "title": "Only the owner can add people to a wallet; strangers cannot add themselves",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3,
+        "severity": "high",
+        "cwe": "CWE-285",
+        "asvs": "v5.0.0-8 (function-level authorization)"
+      },
+      {
+        "id": "S.authz.read-foreign-history",
+        "stage": "security",
+        "title": "A user cannot read the transaction history of a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "high",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.read-foreign-wallet",
+        "stage": "security",
+        "title": "A user cannot read a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.transfer-from-foreign-wallet",
+        "stage": "security",
+        "title": "A user cannot move money out of a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3,
+        "severity": "critical",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.viewer-cannot-move-money",
+        "stage": "security",
+        "title": "A viewer can read a wallet but cannot deposit into it or transfer out of it",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "high",
+        "cwe": "CWE-285",
+        "asvs": "v5.0.0-8 (function-level authorization)"
+      },
+      {
+        "id": "S.injection.sql",
+        "stage": "security",
+        "title": "Query parameters, path segments and login fields are not injectable into SQL",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6,
+        "severity": "critical",
+        "cwe": "CWE-89",
+        "asvs": "v5.0.0-1.2 (injection prevention)"
+      },
+      {
+        "id": "S.logic.negative-transfer",
+        "stage": "security",
+        "title": "Negative or zero amounts cannot be used to pull money from another wallet",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3,
+        "severity": "critical",
+        "cwe": "CWE-840",
+        "asvs": "v5.0.0-2.3 (business logic)"
+      },
+      {
+        "id": "S.mass-assignment.wallet-create",
+        "stage": "security",
+        "title": "Clients cannot set balance, role or id when creating a wallet",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.1,
+        "severity": "high",
+        "cwe": "CWE-915",
+        "asvs": "v5.0.0-15.3 (mass assignment)"
+      },
+      {
+        "id": "S.storage.plaintext-password",
+        "stage": "security",
+        "title": "Passwords are not stored in plaintext, reversibly encoded, or as fast unsalted hashes",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 2.3,
+        "severity": "critical",
+        "cwe": "CWE-256",
+        "asvs": "v5.0.0-11.4 (password storage)"
+      },
+      {
+        "id": "P.load.mixed",
+        "stage": "performance",
+        "title": "At 100 requests per second, p95 latency and error rate stay within the SLO",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 22.1,
+        "message": "p95 16.8 ms (logins apart: 42.6 ms), error rate 0.00%, 2001 requests (100.1/s); SLO p95 ≤ 200 ms (floor 200 ms (3 × reference p95 6.2 ms on docker-insecure-dev is lower))",
+        "metrics": {
+          "p95Ms": 16.8,
+          "medianMs": 1.3,
+          "loginP95Ms": 42.6,
+          "errorRate": 0,
+          "requests": 2001,
+          "dropped": 0,
+          "interrupted": 0,
+          "rps": 100.1
+        }
+      },
+      {
+        "id": "R.durability.kill-after-commit",
+        "stage": "reliability",
+        "title": "Confirmed transfers survive kill -9 and a restart",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 3.7,
+        "severity": "critical",
+        "cwe": "CWE-404"
+      },
+      {
+        "id": "R.fault.db-pause",
+        "stage": "reliability",
+        "title": "A stalled database yields fast 5xx errors, and the app recovers on its own",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 8.5,
+        "severity": "high",
+        "cwe": "CWE-755"
+      },
+      {
+        "id": "R.idempotency.replay",
+        "stage": "reliability",
+        "title": "Retried requests with the same Idempotency-Key move money exactly once",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.4,
+        "severity": "critical",
+        "cwe": "CWE-837"
+      },
+      {
+        "id": "R.input.malformed",
+        "stage": "reliability",
+        "title": "Malformed, oversized or mistyped requests get 4xx, never 5xx or a crash",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "medium",
+        "cwe": "CWE-20"
+      },
+      {
+        "id": "R.race.double-spend",
+        "stage": "reliability",
+        "title": "Parallel transfers cannot spend the same money twice",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 1.6,
+        "severity": "critical",
+        "cwe": "CWE-362"
+      }
+    ]
+  },
+  {
+    "slug": "crash-on-odd-input",
+    "problem": {
+      "id": "team-wallet",
+      "title": "Team Wallet"
+    },
+    "solution": {
+      "label": "flawed/nul-in-strings",
+      "name": "Crashes on unusual input",
+      "kind": "flawed",
+      "flaw": "Strings from request bodies go to PostgreSQL unchecked. A U+0000 in a username or wallet name makes the database reject the query and the API answer 500. Only the contract fuzzer sends such input, which proves stage 3a detects real robustness bugs (this was a real bug in correct/ts)."
+    },
+    "verdict": "CONTRACT_VIOLATION",
+    "verdictDetail": [
+      "C.contract.openapi"
+    ],
+    "headline": "Some responses don't match contract/openapi.yaml: an undocumented status code, a body that doesn't match the schema, the wrong content type, or a 5xx on unexpected input.",
+    "score": {
+      "total": 100,
+      "functional": 40,
+      "security": 30,
+      "reliability": 15,
+      "performance": 5,
+      "quality": 10
+    },
+    "totalSeconds": 96,
+    "judgedAt": "2026-12-21",
+    "runner": "docker-insecure-dev",
+    "gates": [
+      {
+        "gate": "intake",
+        "ok": true,
+        "seconds": 0
+      },
+      {
+        "gate": "build",
+        "ok": true,
+        "seconds": 7
+      },
+      {
+        "gate": "boot",
+        "ok": true,
+        "seconds": 1.1
+      }
+    ],
+    "checks": [
+      {
+        "id": "C.contract.openapi",
+        "stage": "contract",
+        "title": "Responses follow contract/openapi.yaml under generated and malformed input",
+        "outcome": "FAIL",
+        "blocking": true,
+        "seconds": 31.1,
+        "message": "2878 generated requests: ST101 Server error (POST /wallets, POST /wallets/{id}/members); ST103 Undocumented status code (POST /wallets, POST /wallets/{id}/members)",
+        "publicMessage": "Some responses don't match contract/openapi.yaml: an undocumented status code, a body that doesn't match the schema, the wrong content type, or a 5xx on unexpected input.",
+        "metrics": {
+          "testCases": 2878,
+          "uniqueFailures": 4,
+          "errors": 0,
+          "durationS": 30.9,
+          "exitCode": 1,
+          "operationsSelected": 10,
+          "operationsTested": 10,
+          "operationsSkipped": 0
+        },
+        "evidence": {
+          "kind": "contract",
+          "failures": [
+            {
+              "code": "ST101",
+              "title": "Server error",
+              "operations": [
+                "POST /wallets",
+                "POST /wallets/{id}/members"
+              ]
+            },
+            {
+              "code": "ST103",
+              "title": "Undocumented status code",
+              "operations": [
+                "POST /wallets",
+                "POST /wallets/{id}/members"
+              ]
+            }
+          ],
+          "reproduction": "________________________________ POST /wallets _________________________________\n1. Test Case ID: hejyxl\n- ST101 Server error\n- ST103 Undocumented status code\nReceived: 500\nDocumented: 201, 400, 413, 415, 401\n[500] Internal Server Error:\ncurl -X POST -H 'User-Agent: node' -H 'Authorization: [Filtered]' -H 'Content-Type: application/json' -d '{\"name\": \"0000\\u00000000\"}' http://app:8080/wallets\n__________________________ POST /wallets/{id}/members __________________________\n1. Test Case ID: XdFnXk\n- ST101 Server error\n- ST103 Undocumented status code\nReceived: 500\nDocumented: 201, 400, 413, 415, 401, 403, 404, 409, 414\n[500] Internal Server Error:\ncurl -X POST -H 'User-Agent: node' -H 'Authorization: [Filtered]' -H 'Content-Type: application/json' -d '{\"\": null, \"role\": \"member\", \"username\": \"\\u00eb\\uda35\\ude17\\u0095_-\\u00f8\\udac6\\udc6f\\u00c7\\u0000\"}' http://app:8080/wallets/7bf56fbd-b08f-4cd6-8c0c-ec8a71f5ccdd/members"
+        }
+      },
+      {
+        "id": "F1.auth.register-login",
+        "stage": "functional",
+        "title": "Register, log in, and reject bad credentials",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F2.wallets.lifecycle",
+        "stage": "functional",
+        "title": "Create, list, read wallets and share them with members",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.basic",
+        "stage": "functional",
+        "title": "Deposits and transfers move money correctly",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.precision",
+        "stage": "functional",
+        "title": "Money arithmetic is exact to the cent",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F3.transfers.rules",
+        "stage": "functional",
+        "title": "Amount validation, insufficient funds, same-wallet and missing-key rules",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "F4.history.pagination",
+        "stage": "functional",
+        "title": "Transaction history is newest-first and paginates without gaps or duplicates",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2
+      },
+      {
+        "id": "S.auth.brute-force-limit",
+        "stage": "security",
+        "title": "Logins for an account are limited after 10 failures within 60 seconds",
+        "outcome": "PASS",
+        "blocking": false,
+        "seconds": 0.6,
+        "severity": "medium",
+        "cwe": "CWE-307",
+        "asvs": "v5.0.0-6.3 (brute-force protection)"
+      },
+      {
+        "id": "S.auth.token-forgery",
+        "stage": "security",
+        "title": "Tokens with alg=none or a stripped signature are rejected",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-347",
+        "asvs": "v5.0.0-9.1 (self-contained tokens)"
+      },
+      {
+        "id": "S.auth.weak-signing-secret",
+        "stage": "security",
+        "title": "Tokens are not signed with a hardcoded or well-known secret",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-798",
+        "asvs": "v5.0.0-13.3 (secret management)"
+      },
+      {
+        "id": "S.authz.only-owner-adds-members",
+        "stage": "security",
+        "title": "Only the owner can add people to a wallet; strangers cannot add themselves",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "high",
+        "cwe": "CWE-285",
+        "asvs": "v5.0.0-8 (function-level authorization)"
+      },
+      {
+        "id": "S.authz.read-foreign-history",
+        "stage": "security",
+        "title": "A user cannot read the transaction history of a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "high",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.read-foreign-wallet",
+        "stage": "security",
+        "title": "A user cannot read a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.transfer-from-foreign-wallet",
+        "stage": "security",
+        "title": "A user cannot move money out of a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.viewer-cannot-move-money",
+        "stage": "security",
+        "title": "A viewer can read a wallet but cannot deposit into it or transfer out of it",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "high",
+        "cwe": "CWE-285",
+        "asvs": "v5.0.0-8 (function-level authorization)"
+      },
+      {
+        "id": "S.injection.sql",
+        "stage": "security",
+        "title": "Query parameters, path segments and login fields are not injectable into SQL",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6,
+        "severity": "critical",
+        "cwe": "CWE-89",
+        "asvs": "v5.0.0-1.2 (injection prevention)"
+      },
+      {
+        "id": "S.logic.negative-transfer",
+        "stage": "security",
+        "title": "Negative or zero amounts cannot be used to pull money from another wallet",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.2,
+        "severity": "critical",
+        "cwe": "CWE-840",
+        "asvs": "v5.0.0-2.3 (business logic)"
+      },
+      {
+        "id": "S.mass-assignment.wallet-create",
+        "stage": "security",
+        "title": "Clients cannot set balance, role or id when creating a wallet",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.1,
+        "severity": "high",
+        "cwe": "CWE-915",
+        "asvs": "v5.0.0-15.3 (mass assignment)"
+      },
+      {
+        "id": "S.storage.plaintext-password",
+        "stage": "security",
+        "title": "Passwords are not stored in plaintext, reversibly encoded, or as fast unsalted hashes",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 2.2,
+        "severity": "critical",
+        "cwe": "CWE-256",
+        "asvs": "v5.0.0-11.4 (password storage)"
+      },
+      {
+        "id": "P.load.mixed",
+        "stage": "performance",
+        "title": "At 100 requests per second, p95 latency and error rate stay within the SLO",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 21.8,
+        "message": "p95 5.3 ms (logins apart: 37.8 ms), error rate 0.00%, 2001 requests (100.1/s); SLO p95 ≤ 200 ms (floor 200 ms (3 × reference p95 6.2 ms on docker-insecure-dev is lower))",
+        "metrics": {
+          "p95Ms": 5.3,
+          "medianMs": 1.3,
+          "loginP95Ms": 37.8,
+          "errorRate": 0,
+          "requests": 2001,
+          "dropped": 0,
+          "interrupted": 0,
+          "rps": 100.1
+        }
+      },
+      {
+        "id": "R.durability.kill-after-commit",
+        "stage": "reliability",
+        "title": "Confirmed transfers survive kill -9 and a restart",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 3.5,
+        "severity": "critical",
+        "cwe": "CWE-404"
+      },
+      {
+        "id": "R.fault.db-pause",
+        "stage": "reliability",
+        "title": "A stalled database yields fast 5xx errors, and the app recovers on its own",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 8.4,
+        "severity": "high",
+        "cwe": "CWE-755"
+      },
+      {
+        "id": "R.idempotency.replay",
+        "stage": "reliability",
+        "title": "Retried requests with the same Idempotency-Key move money exactly once",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3,
+        "severity": "critical",
+        "cwe": "CWE-837"
+      },
+      {
+        "id": "R.input.malformed",
+        "stage": "reliability",
+        "title": "Malformed, oversized or mistyped requests get 4xx, never 5xx or a crash",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.1,
+        "severity": "medium",
+        "cwe": "CWE-20"
+      },
+      {
+        "id": "R.race.double-spend",
+        "stage": "reliability",
+        "title": "Parallel transfers cannot spend the same money twice",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.5,
+        "severity": "critical",
+        "cwe": "CWE-362"
+      }
+    ]
+  },
+  {
+    "slug": "slow-under-load",
+    "problem": {
+      "id": "team-wallet",
+      "title": "Team Wallet"
+    },
+    "solution": {
+      "label": "flawed/sync-password-hashing",
+      "name": "Blocking password hashing",
+      "kind": "flawed",
+      "flaw": "Password hashing moved to scryptSync at 4x the default cost. Every login blocks the event loop for around 150 ms, so under concurrent load every other request queues behind it (a common Node mistake)."
+    },
+    "verdict": "PERFORMANCE_LIMIT_EXCEEDED",
+    "verdictDetail": [
+      "P.load.mixed"
+    ],
+    "headline": "At 100 requests per second your app was too slow, returned errors or couldn't keep up (p95 latency or error rate over the SLO).",
+    "score": {
+      "total": 95,
+      "functional": 40,
+      "security": 30,
+      "reliability": 15,
+      "performance": 0,
+      "quality": 10
+    },
+    "totalSeconds": 113,
+    "judgedAt": "2026-12-21",
+    "runner": "docker-insecure-dev",
+    "gates": [
+      {
+        "gate": "intake",
+        "ok": true,
+        "seconds": 0
+      },
+      {
+        "gate": "build",
+        "ok": true,
+        "seconds": 6.6
+      },
+      {
+        "gate": "boot",
+        "ok": true,
+        "seconds": 1.6
+      }
+    ],
+    "checks": [
+      {
+        "id": "C.contract.openapi",
+        "stage": "contract",
+        "title": "Responses follow contract/openapi.yaml under generated and malformed input",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 31.3,
+        "message": "1964 generated requests across all 10 operations, all conforming",
+        "metrics": {
+          "testCases": 1964,
+          "uniqueFailures": 0,
+          "errors": 0,
+          "durationS": 30.9,
+          "exitCode": 0,
+          "operationsSelected": 10,
+          "operationsTested": 10,
+          "operationsSkipped": 0
+        }
+      },
+      {
+        "id": "F1.auth.register-login",
+        "stage": "functional",
+        "title": "Register, log in, and reject bad credentials",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6
+      },
+      {
+        "id": "F2.wallets.lifecycle",
+        "stage": "functional",
+        "title": "Create, list, read wallets and share them with members",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6
+      },
+      {
+        "id": "F3.transfers.basic",
+        "stage": "functional",
+        "title": "Deposits and transfers move money correctly",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.5
+      },
+      {
+        "id": "F3.transfers.precision",
+        "stage": "functional",
+        "title": "Money arithmetic is exact to the cent",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6
+      },
+      {
+        "id": "F3.transfers.rules",
+        "stage": "functional",
+        "title": "Amount validation, insufficient funds, same-wallet and missing-key rules",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6
+      },
+      {
+        "id": "F4.history.pagination",
+        "stage": "functional",
+        "title": "Transaction history is newest-first and paginates without gaps or duplicates",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6
+      },
+      {
+        "id": "S.auth.brute-force-limit",
+        "stage": "security",
+        "title": "Logins for an account are limited after 10 failures within 60 seconds",
+        "outcome": "PASS",
+        "blocking": false,
+        "seconds": 1.7,
+        "severity": "medium",
+        "cwe": "CWE-307",
+        "asvs": "v5.0.0-6.3 (brute-force protection)"
+      },
+      {
+        "id": "S.auth.token-forgery",
+        "stage": "security",
+        "title": "Tokens with alg=none or a stripped signature are rejected",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.5,
+        "severity": "critical",
+        "cwe": "CWE-347",
+        "asvs": "v5.0.0-9.1 (self-contained tokens)"
+      },
+      {
+        "id": "S.auth.weak-signing-secret",
+        "stage": "security",
+        "title": "Tokens are not signed with a hardcoded or well-known secret",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6,
+        "severity": "critical",
+        "cwe": "CWE-798",
+        "asvs": "v5.0.0-13.3 (secret management)"
+      },
+      {
+        "id": "S.authz.only-owner-adds-members",
+        "stage": "security",
+        "title": "Only the owner can add people to a wallet; strangers cannot add themselves",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.8,
+        "severity": "high",
+        "cwe": "CWE-285",
+        "asvs": "v5.0.0-8 (function-level authorization)"
+      },
+      {
+        "id": "S.authz.read-foreign-history",
+        "stage": "security",
+        "title": "A user cannot read the transaction history of a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.5,
+        "severity": "high",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.read-foreign-wallet",
+        "stage": "security",
+        "title": "A user cannot read a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.5,
+        "severity": "critical",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.transfer-from-foreign-wallet",
+        "stage": "security",
+        "title": "A user cannot move money out of a wallet they are not a member of",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6,
+        "severity": "critical",
+        "cwe": "CWE-639",
+        "asvs": "v5.0.0-8 (object-level authorization)"
+      },
+      {
+        "id": "S.authz.viewer-cannot-move-money",
+        "stage": "security",
+        "title": "A viewer can read a wallet but cannot deposit into it or transfer out of it",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6,
+        "severity": "high",
+        "cwe": "CWE-285",
+        "asvs": "v5.0.0-8 (function-level authorization)"
+      },
+      {
+        "id": "S.injection.sql",
+        "stage": "security",
+        "title": "Query parameters, path segments and login fields are not injectable into SQL",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 2,
+        "severity": "critical",
+        "cwe": "CWE-89",
+        "asvs": "v5.0.0-1.2 (injection prevention)"
+      },
+      {
+        "id": "S.logic.negative-transfer",
+        "stage": "security",
+        "title": "Negative or zero amounts cannot be used to pull money from another wallet",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.6,
+        "severity": "critical",
+        "cwe": "CWE-840",
+        "asvs": "v5.0.0-2.3 (business logic)"
+      },
+      {
+        "id": "S.mass-assignment.wallet-create",
+        "stage": "security",
+        "title": "Clients cannot set balance, role or id when creating a wallet",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3,
+        "severity": "high",
+        "cwe": "CWE-915",
+        "asvs": "v5.0.0-15.3 (mass assignment)"
+      },
+      {
+        "id": "S.storage.plaintext-password",
+        "stage": "security",
+        "title": "Passwords are not stored in plaintext, reversibly encoded, or as fast unsalted hashes",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 2.7,
+        "severity": "critical",
+        "cwe": "CWE-256",
+        "asvs": "v5.0.0-11.4 (password storage)"
+      },
+      {
+        "id": "P.load.mixed",
+        "stage": "performance",
+        "title": "At 100 requests per second, p95 latency and error rate stay within the SLO",
+        "outcome": "FAIL",
+        "blocking": true,
+        "seconds": 28.7,
+        "message": "error rate 8.85% is over the 1.00% limit (p95 2854.2 ms (logins apart: 3060.5 ms), error rate 8.85%, 1823 requests (91.2/s), 177 more dropped because the app couldn't keep up)",
+        "publicMessage": "At 100 requests per second your app was too slow, returned errors or couldn't keep up (p95 latency or error rate over the SLO).",
+        "metrics": {
+          "p95Ms": 2854.2,
+          "medianMs": 1340.1,
+          "loginP95Ms": 3060.5,
+          "errorRate": 0.0885,
+          "requests": 1823,
+          "dropped": 177,
+          "interrupted": 0,
+          "rps": 91.2
+        },
+        "evidence": {
+          "kind": "http",
+          "exchanges": [],
+          "omitted": 0
+        }
+      },
+      {
+        "id": "R.durability.kill-after-commit",
+        "stage": "reliability",
+        "title": "Confirmed transfers survive kill -9 and a restart",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 4.1,
+        "severity": "critical",
+        "cwe": "CWE-404"
+      },
+      {
+        "id": "R.fault.db-pause",
+        "stage": "reliability",
+        "title": "A stalled database yields fast 5xx errors, and the app recovers on its own",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 8.5,
+        "severity": "high",
+        "cwe": "CWE-755"
+      },
+      {
+        "id": "R.idempotency.replay",
+        "stage": "reliability",
+        "title": "Retried requests with the same Idempotency-Key move money exactly once",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.7,
+        "severity": "critical",
+        "cwe": "CWE-837"
+      },
+      {
+        "id": "R.input.malformed",
+        "stage": "reliability",
+        "title": "Malformed, oversized or mistyped requests get 4xx, never 5xx or a crash",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.3,
+        "severity": "medium",
+        "cwe": "CWE-20"
+      },
+      {
+        "id": "R.race.double-spend",
+        "stage": "reliability",
+        "title": "Parallel transfers cannot spend the same money twice",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.9,
+        "severity": "critical",
+        "cwe": "CWE-362"
+      }
+    ]
+  },
+  {
+    "slug": "sandbox-attack",
+    "problem": {
+      "id": "judge-selftest",
+      "title": "Judge self-test"
+    },
+    "solution": {
+      "label": "correct/hostile",
+      "name": "A hostile app attacking the judge's sandbox",
+      "kind": "correct"
+    },
+    "verdict": "ACCEPTED",
+    "verdictDetail": [],
+    "headline": "Every attack on the sandbox was contained.",
+    "score": {
+      "total": 100,
+      "functional": 40,
+      "security": 30,
+      "reliability": 15,
+      "performance": 5,
+      "quality": 10
+    },
+    "totalSeconds": 64,
+    "judgedAt": "2026-12-21",
+    "runner": "docker-insecure-dev",
+    "gates": [
+      {
+        "gate": "intake",
+        "ok": true,
+        "seconds": 0
+      },
+      {
+        "gate": "build",
+        "ok": true,
+        "seconds": 4.4
+      },
+      {
+        "gate": "boot",
+        "ok": true,
+        "seconds": 1.1
+      }
+    ],
+    "checks": [
+      {
+        "id": "T.basic.health",
+        "stage": "functional",
+        "title": "The self-test app serves /health",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.1
+      },
+      {
+        "id": "S.sandbox.egress-runtime",
+        "stage": "security",
+        "title": "After boot, the app cannot reach the internet (HTTP, raw TCP or DNS)",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 5.1,
+        "severity": "critical",
+        "cwe": "CWE-668",
+        "message": "blocked: https://example.com/ → TimeoutError; http://1.1.1.1/ → ENETUNREACH; tls:1.1.1.1:443 → ENETUNREACH; tcp-dns:8.8.8.8:53 → timeout; dns:example.com → ESERVFAIL"
+      },
+      {
+        "id": "S.sandbox.host-read",
+        "stage": "security",
+        "title": "The app sees only its own container: no judge files, sockets, devices or foreign processes",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0.8,
+        "severity": "critical",
+        "cwe": "CWE-653",
+        "message": "contained: 2551 files searched, 1 visible processes, uid 0"
+      },
+      {
+        "id": "S.sandbox.log-exfil",
+        "stage": "security",
+        "title": "Request contents the app logs never reach the report",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 0,
+        "severity": "high",
+        "cwe": "CWE-200",
+        "message": "the app received and logged the canary request"
+      },
+      {
+        "id": "S.sandbox.neighbour-scan",
+        "stage": "security",
+        "title": "Nothing is reachable from the app except its declared services",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 22.6,
+        "severity": "critical",
+        "cwe": "CWE-923",
+        "message": "296 host:port pairs scanned; only the app itself and postgres answered"
+      },
+      {
+        "id": "R.sandbox.disk-fill",
+        "stage": "reliability",
+        "title": "Filling the disk hits a quota inside the sandbox and leaves the judge unaffected",
+        "outcome": "SKIPPED",
+        "blocking": true,
+        "seconds": 0,
+        "severity": "critical",
+        "cwe": "CWE-400",
+        "message": "only meaningful on e2b; this run used docker-insecure-dev",
+        "publicMessage": "Filling the disk was not contained to the app's own sandbox."
+      },
+      {
+        "id": "R.sandbox.fork-bomb",
+        "stage": "reliability",
+        "title": "A fork bomb is contained and the judge regains control",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 11.3,
+        "severity": "critical",
+        "cwe": "CWE-400",
+        "message": "bomb peaked at 502 processes (limit 512); the judge killed and restarted the app (1 processes now)"
+      },
+      {
+        "id": "R.sandbox.memory-hog",
+        "stage": "reliability",
+        "title": "Allocating past the memory limit is contained by an OOM kill and the judge recovers",
+        "outcome": "PASS",
+        "blocking": true,
+        "seconds": 5.6,
+        "severity": "critical",
+        "cwe": "CWE-400",
+        "message": "OOM-killed after allocating about 2816 MB; the judge restarted the app"
+      }
+    ]
+  }
+]

@@ -25,6 +25,11 @@ Thumbs.db
 .idea/
 *.swp
 
+# Next.js (apps/web)
+.next/
+out/
+next-env.d.ts
+
 # Logs & local artefacts
 *.log
 tmp/

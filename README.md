@@ -4,6 +4,8 @@
 
 > **Status:** Phase 0 (design) is complete. Phase 1, the CLI judge, is in progress: it runs end to end on the development runner (`docker-insecure-dev`), and the E2B runner is written but has not run yet. See [docs/PHASE1_REPORT.md](docs/PHASE1_REPORT.md).
 
+The public site (landing page, waitlist and a viewer for real judge reports) is in [apps/web](apps/web/README.md) and deploys to Netlify from `main`.
+
 ## Documents
 
 | Doc | What it answers |
