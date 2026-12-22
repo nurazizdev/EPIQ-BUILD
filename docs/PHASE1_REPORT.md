@@ -8,8 +8,10 @@ Status as of 2026-12-21. Phase 1 builds a CLI judge, a seed problem and a sandbo
   runs, the sandbox smoke tests and the cost per run are proven only on the dev runner, which is not a
   security boundary. Expect the first E2B runs to need fixes: the spike exists to find them.
 - **An independent review on 2026-12-20 found 51 defects in the judge**, one of them critical: a YAML trick
-  that slipped a mount of the Docker socket past the Compose Profile validator. All 51 are fixed, and the
-  package was validated again on the fixed code (§4).
+  that slipped a mount of the Docker socket past the Compose Profile validator. 44 are fixed in code and 4 partly.
+  3 are documented, not fixed: scoring rules for pretest and change-request rounds (contest features that
+  arrive in Phase 2), and the unenforced `asvs` field. The package was validated again on the final code
+  (§3.1, §4).
 
 ## 1. What was built
 
@@ -143,7 +145,11 @@ Details: [COST_MODEL.md §2a](COST_MODEL.md).
 
 A review of the whole judge on 2026-12-20 produced 73 candidate findings. 15 were wrong or overstated claims
 in these docs, all corrected. An independent verifier checked the others against the code: 51 confirmed,
-3 rejected, the rest duplicates. A completeness pass then added gaps the first pass missed, the worst a second
+3 rejected, the rest duplicates. Of the 51, 44 are fixed in code. 4 are partly fixed, with what remains
+documented in the specs: the run's total time is enforced per batch rather than over the whole run, gate
+durations still use the wall clock, the tester image is pinned by version rather than digest, and timeouts
+kill inside the sandbox on the dev runner but are untested on E2B. 3 are documented, not fixed (pretest and
+change-request scoring, `asvs`). A completeness pass then added gaps the first pass missed, the worst a second
 way to smuggle the Docker socket (variable interpolation). The fixes are 61 commits on
 `integration/hardening`. By area:
 

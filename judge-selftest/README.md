@@ -42,7 +42,8 @@ Phase 1 acceptance needs the whole table on a runner that claims production read
 ## Results on docker-insecure-dev (2026-12-21, hardened judge)
 
 One run of all 10 references that are meaningful on this runner (`egress-build` skipped as E2B-only), package
-`382d5a4874f2`: **all 10 matched**. Raw output:
+`382d5a4874f2`: **all 10 matched**. (Adding this section changed the package version, since the README is
+hashed too; no reference or check changed.) Raw output:
 [docs/evidence/2026-12-21-final-hardened.txt](../docs/evidence/2026-12-21-final-hardened.txt).
 
 - **egress-runtime:** all five probes blocked. HTTPS to example.com timed out; HTTP and TLS to 1.1.1.1 gave

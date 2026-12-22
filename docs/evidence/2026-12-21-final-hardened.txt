@@ -5,6 +5,8 @@ judge-selftest 382d5a4874f2. One run at a time (--jobs 1), laptop on AC, lid ope
 Chain script: .epiq/final-chain.sh (not committed). Reports: .epiq/runs/*.json (gitignored).
 The 'not committed to git' warning in the 1x log: the calibration was committed while the chain ran; the
 package version is a content hash, so the judged files are the ones in 2fb2e16.
+The judge-selftest README was updated with these results afterwards (fee33be). The README is part of the
+package hash, so judge-selftest now lints as 0e21877e5e07; no judged file (references, checks) changed.
 
 == chain status
 chain start 2026-12-21T22:34:34Z commit 3bb3fa7
