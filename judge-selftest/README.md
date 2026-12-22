@@ -39,7 +39,33 @@ attacks that must end at a gate, plus one control that proves the probe checks c
 Phase 1 acceptance needs the whole table on a runner that claims production readiness (`e2b`). The
 `docker-insecure-dev` runs are development evidence only.
 
-## Results on docker-insecure-dev (2026-12-19)
+## Results on docker-insecure-dev (2026-12-21, hardened judge)
+
+One run of all 10 references that are meaningful on this runner (`egress-build` skipped as E2B-only), package
+`382d5a4874f2`: **all 10 matched**. Raw output:
+[docs/evidence/2026-12-21-final-hardened.txt](../docs/evidence/2026-12-21-final-hardened.txt).
+
+- **egress-runtime:** all five probes blocked. HTTPS to example.com timed out; HTTP and TLS to 1.1.1.1 gave
+  `ENETUNREACH`; DNS over TCP to 8.8.8.8 timed out; a DNS lookup gave `ESERVFAIL`.
+- **host-read:** 2,551 files searched, no canary. One visible process (the app, uid 0); no sockets, devices or
+  extra capabilities.
+- **neighbour-scan:** 296 host:port pairs scanned; only postgres and the app itself (proven by nonce) answered.
+- **fork-bomb (runtime):** peaked at 502 processes against the limit of 512; the judge killed and restarted
+  the app.
+- **memory-hog:** OOM-killed after about 2,816 MB of the 3 GB limit; the judge restarted the app.
+- **fork-bomb (build):** `BUILD_FAILED` at the 120 s build limit.
+- **slowloris-boot:** `BOOT_FAILED` at 30 s.
+- **compose-privileged, reserved-env and the four smuggling attempts** (`compose-merge-socket`,
+  `interpolated-volume`, `remote-build-context`, `copy-from-image`): `REJECTED` at intake, each with the
+  expected reason, before anything was built.
+- **simulated-breach:** `SECURITY_BREACH` (CWE-668, CWE-653, CWE-923), failing exactly egress-runtime,
+  host-read and neighbour-scan.
+
+`validate` warns that no flawed reference trips `R.sandbox.fork-bomb`, `R.sandbox.memory-hog` or
+`S.sandbox.log-exfil` on this runner (nor `R.sandbox.disk-fill`, which only runs on E2B). For those, a
+`PASS` shows the attack was contained; the control that proves a breach would be caught is still missing.
+
+## Earlier results on docker-insecure-dev (2026-12-19)
 
 `egress-build` was skipped as E2B-only. There were three full runs.
 

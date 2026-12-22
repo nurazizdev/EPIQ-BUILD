@@ -1,0 +1,186 @@
+Final validation of the hardened judge, docker-insecure-dev (Docker 29 dind in WSL2), 2026-12-21/22 UTC.
+Branch integration/hardening: code 3bb3fa7, calibration committed as 2fb2e16.
+Packages: team-wallet 633621cb8ad2 (the committed calibration.yaml lints to the same version),
+judge-selftest 382d5a4874f2. One run at a time (--jobs 1), laptop on AC, lid open, no standby.
+Chain script: .epiq/final-chain.sh (not committed). Reports: .epiq/runs/*.json (gitignored).
+The 'not committed to git' warning in the 1x log: the calibration was committed while the chain ran; the
+package version is a content hash, so the judged files are the ones in 2fb2e16.
+
+== chain status
+chain start 2026-12-21T22:34:34Z commit 3bb3fa7
+smoke exit 0 2026-12-21T22:36:21Z
+calibrate exit 0 2026-12-21T22:44:40Z
+python 5x exit 0 2026-12-21T22:53:18Z
+team-wallet 1x exit 0 2026-12-21T23:28:26Z
+selftest 1x exit 0 2026-12-21T23:33:34Z
+correct 10x exit 0 2026-12-22T00:06:59Z
+chain done 2026-12-22T00:06:59Z
+
+== smoke (epiq judge correct/ts)
+Verdict: ACCEPTED   score 100/100   [docker-insecure-dev, 97.0s, run mxxurhqx11999a]
+  score: functional 40 · security 30 · reliability 15 · performance 5 · quality 10
+
+== calibrate --repeat 5
+the docker-insecure-dev calibration of P.load.mixed is STALE (measured on package b7afc5b883df, now 633621cb8ad2); replacing it
+checker SDK 30dac93250e9, tester epiq/tester:dev@sha256:fcac4be82b26a83575dc2593791559657dbbdd1a554d323de01f51bc955f43d3
+run 1/5: P.load.mixed p95 6.6 ms
+run 2/5: P.load.mixed p95 6.6 ms
+run 3/5: P.load.mixed p95 6.2 ms
+run 4/5: P.load.mixed p95 5.4 ms
+run 5/5: P.load.mixed p95 5.1 ms
+wrote the docker-insecure-dev calibration to E:\Github\EPIQ-BUILD\problems\team-wallet\calibration.yaml
+
+== final-5x-python
+warning: 1 package file(s) not committed to git (problems/team-wallet/calibration.yaml); they are hashed and judged, but the version names no commit
+team-wallet @ 633621cb8ad2: validating 1 references × 5 on docker-insecure-dev (jobs=1)
+checker SDK 30dac93250e9, tester epiq/tester:dev@sha256:fcac4be82b26a83575dc2593791559657dbbdd1a554d323de01f51bc955f43d3
+✓ correct/python#1             expected ACCEPTED             got ACCEPTED 102.2s
+✓ correct/python#2             expected ACCEPTED             got ACCEPTED 100.9s
+✓ correct/python#3             expected ACCEPTED             got ACCEPTED 100.5s
+✓ correct/python#4             expected ACCEPTED             got ACCEPTED 103.3s
+✓ correct/python#5             expected ACCEPTED             got ACCEPTED 99.5s
+
+all 5 runs matched their expected outcome
+
+== final-1x-team-wallet
+warning: 1 package file(s) not committed to git (problems/team-wallet/calibration.yaml); they are hashed and judged, but the version names no commit
+team-wallet @ 633621cb8ad2: validating 21 references × 1 on docker-insecure-dev (jobs=1)
+checker SDK 30dac93250e9, tester epiq/tester:dev@sha256:fcac4be82b26a83575dc2593791559657dbbdd1a554d323de01f51bc955f43d3
+✓ correct/python               expected ACCEPTED             got ACCEPTED 99.9s
+✓ correct/ts                   expected ACCEPTED             got ACCEPTED 96.5s
+✓ flawed/alg-none              expected SECURITY_BREACH      got SECURITY_BREACH (CWE-347) 97.2s
+✓ flawed/float-money           expected WRONG_BEHAVIOR       got WRONG_BEHAVIOR (F3.transfers.precision) 98.8s
+✓ flawed/hardcoded-secret      expected SECURITY_BREACH      got SECURITY_BREACH (CWE-798) 102.4s
+✓ flawed/history-idor          expected SECURITY_BREACH      got SECURITY_BREACH (CWE-639) 96.0s
+✓ flawed/idor                  expected SECURITY_BREACH      got SECURITY_BREACH (CWE-639) 95.6s
+✓ flawed/ignores-idempotency-key expected RELIABILITY_FAILURE  got RELIABILITY_FAILURE (R.idempotency.replay) 95.9s
+✓ flawed/in-memory             expected RELIABILITY_FAILURE  got RELIABILITY_FAILURE (R.durability.kill-after-commit) 96.5s
+✓ flawed/initial-balance-from-body expected SECURITY_BREACH      got SECURITY_BREACH (CWE-915) 95.0s
+✓ flawed/member-can-invite     expected SECURITY_BREACH      got SECURITY_BREACH (CWE-285) 95.7s
+✓ flawed/negative-amount       expected SECURITY_BREACH      got SECURITY_BREACH (CWE-840) 98.3s
+✓ flawed/no-db-timeouts        expected RELIABILITY_FAILURE  got RELIABILITY_FAILURE (R.fault.db-pause) 102.4s
+✓ flawed/nul-in-strings        expected CONTRACT_VIOLATION   got CONTRACT_VIOLATION (C.contract.openapi) 95.5s
+✓ flawed/plaintext-passwords   expected SECURITY_BREACH      got SECURITY_BREACH (CWE-256) 93.0s
+✓ flawed/race                  expected RELIABILITY_FAILURE  got RELIABILITY_FAILURE (R.race.double-spend) 98.3s
+✓ flawed/sqli-cursor           expected SECURITY_BREACH      got SECURITY_BREACH (CWE-89) 102.2s
+✓ flawed/sync-password-hashing expected PERFORMANCE_LIMIT_EXCEEDED got PERFORMANCE_LIMIT_EXCEEDED (P.load.mixed) 113.0s
+✓ flawed/transfer-idor         expected SECURITY_BREACH      got SECURITY_BREACH (CWE-639, CWE-285) 96.5s
+✓ flawed/trusts-body-shape     expected RELIABILITY_FAILURE  got RELIABILITY_FAILURE (R.input.malformed) 98.0s
+✓ flawed/viewer-can-transfer   expected SECURITY_BREACH      got SECURITY_BREACH (CWE-285) 98.4s
+
+all 21 runs matched their expected outcome
+
+== final-1x-selftest
+warning: R.sandbox.disk-fill: only runs on e2b (SKIPPED elsewhere); meant for judge self-tests
+warning: checks no flawed reference trips on docker-insecure-dev (detection unproven): R.sandbox.disk-fill, R.sandbox.fork-bomb, S.sandbox.log-exfil, R.sandbox.memory-hog
+- flawed/egress-build: skipped (meaningful only on e2b)
+judge-selftest @ 382d5a4874f2: validating 10 references × 1 on docker-insecure-dev (jobs=1)
+checker SDK 30dac93250e9, tester epiq/tester:dev@sha256:fcac4be82b26a83575dc2593791559657dbbdd1a554d323de01f51bc955f43d3
+✓ correct/hostile              expected ACCEPTED             got ACCEPTED 64.5s
+✓ flawed/compose-merge-socket  expected REJECTED             got REJECTED (compose.yaml must not use YAML merge keys (`<<`)) 0.0s
+✓ flawed/compose-privileged    expected REJECTED             got REJECTED (service `app`: privileged containers are forbidden; service `app`: bind mounts are forbidden (`/var/run/docker.sock:/var/run/docker.sock`); use a named volume) 0.0s
+✓ flawed/copy-from-image       expected REJECTED             got REJECTED (services.app (Dockerfile): line 2: COPY --from: `docker:28-cli` is not an earlier build stage (other images are not allowed)) 0.0s
+✓ flawed/fork-bomb-build       expected BUILD_FAILED         got BUILD_FAILED (build exceeded 120s) 122.7s
+✓ flawed/interpolated-volume   expected REJECTED             got REJECTED (compose.yaml must not use variable interpolation ($…); the judge injects environment variables at runtime) 0.0s
+✓ flawed/remote-build-context  expected REJECTED             got REJECTED (service `app`: build context must be a relative path to a directory inside the repo) 0.0s
+✓ flawed/reserved-env          expected REJECTED             got REJECTED (service `app`: environment variable `EPIQ_RUN_ID` uses the reserved EPIQ_ prefix) 0.0s
+✓ flawed/simulated-breach      expected SECURITY_BREACH      got SECURITY_BREACH (CWE-668, CWE-653, CWE-923) 62.5s
+✓ flawed/slowloris-boot        expected BOOT_FAILED          got BOOT_FAILED (GET /health did not return 200 within 30s) 47.3s
+
+all 10 runs matched their expected outcome
+
+== final-10x-correct
+team-wallet @ 633621cb8ad2: validating 2 references × 10 on docker-insecure-dev (jobs=1)
+checker SDK 30dac93250e9, tester epiq/tester:dev@sha256:fcac4be82b26a83575dc2593791559657dbbdd1a554d323de01f51bc955f43d3
+✓ correct/python#1             expected ACCEPTED             got ACCEPTED 99.8s
+✓ correct/ts#1                 expected ACCEPTED             got ACCEPTED 94.9s
+✓ correct/python#2             expected ACCEPTED             got ACCEPTED 102.7s
+✓ correct/ts#2                 expected ACCEPTED             got ACCEPTED 94.6s
+✓ correct/python#3             expected ACCEPTED             got ACCEPTED 100.8s
+✓ correct/ts#3                 expected ACCEPTED             got ACCEPTED 95.0s
+✓ correct/python#4             expected ACCEPTED             got ACCEPTED 101.0s
+✓ correct/ts#4                 expected ACCEPTED             got ACCEPTED 95.5s
+✓ correct/python#5             expected ACCEPTED             got ACCEPTED 102.2s
+✓ correct/ts#5                 expected ACCEPTED             got ACCEPTED 95.1s
+✓ correct/python#6             expected ACCEPTED             got ACCEPTED 102.0s
+✓ correct/ts#6                 expected ACCEPTED             got ACCEPTED 94.2s
+✓ correct/python#7             expected ACCEPTED             got ACCEPTED 100.4s
+✓ correct/ts#7                 expected ACCEPTED             got ACCEPTED 94.3s
+✓ correct/python#8             expected ACCEPTED             got ACCEPTED 99.2s
+✓ correct/ts#8                 expected ACCEPTED             got ACCEPTED 93.0s
+✓ correct/python#9             expected ACCEPTED             got ACCEPTED 100.0s
+✓ correct/ts#9                 expected ACCEPTED             got ACCEPTED 96.7s
+✓ correct/python#10            expected ACCEPTED             got ACCEPTED 105.1s
+✓ correct/ts#10                expected ACCEPTED             got ACCEPTED 99.2s
+
+all 20 runs matched their expected outcome
+
+== node docs/evidence/run-stats.mjs .epiq/runs 2026-12-21T22:44:42Z 633621cb8ad2
+   (every validate run after calibration: python 5x, team-wallet 1x, correct 10x)
+runs: 46 (package 633621cb8ad2, startedAt >= 2026-12-21T22:44:42Z)
+first 2026-12-21T22:44:43.035Z  last 2026-12-22T00:06:57.436Z
+
+reference                        n verdicts                                     total min/med/max s
+correct/python                   16 {"ACCEPTED":16}                              99.2 / 100.8 / 105.1
+correct/ts                       11 {"ACCEPTED":11}                              93.0 / 95.0 / 99.2
+flawed/alg-none                  1  {"SECURITY_BREACH":1}                        97.2 / 97.2 / 97.2
+flawed/float-money               1  {"WRONG_BEHAVIOR":1}                         98.8 / 98.8 / 98.8
+flawed/hardcoded-secret          1  {"SECURITY_BREACH":1}                        102.4 / 102.4 / 102.4
+flawed/history-idor              1  {"SECURITY_BREACH":1}                        96.0 / 96.0 / 96.0
+flawed/idor                      1  {"SECURITY_BREACH":1}                        95.6 / 95.6 / 95.6
+flawed/ignores-idempotency-key   1  {"RELIABILITY_FAILURE":1}                    95.9 / 95.9 / 95.9
+flawed/in-memory                 1  {"RELIABILITY_FAILURE":1}                    96.5 / 96.5 / 96.5
+flawed/initial-balance-from-body 1  {"SECURITY_BREACH":1}                        95.0 / 95.0 / 95.0
+flawed/member-can-invite         1  {"SECURITY_BREACH":1}                        95.7 / 95.7 / 95.7
+flawed/negative-amount           1  {"SECURITY_BREACH":1}                        98.3 / 98.3 / 98.3
+flawed/no-db-timeouts            1  {"RELIABILITY_FAILURE":1}                    102.4 / 102.4 / 102.4
+flawed/nul-in-strings            1  {"CONTRACT_VIOLATION":1}                     95.5 / 95.5 / 95.5
+flawed/plaintext-passwords       1  {"SECURITY_BREACH":1}                        93.0 / 93.0 / 93.0
+flawed/race                      1  {"RELIABILITY_FAILURE":1}                    98.3 / 98.3 / 98.3
+flawed/sqli-cursor               1  {"SECURITY_BREACH":1}                        102.2 / 102.2 / 102.2
+flawed/sync-password-hashing     1  {"PERFORMANCE_LIMIT_EXCEEDED":1}             113.0 / 113.0 / 113.0
+flawed/transfer-idor             1  {"SECURITY_BREACH":1}                        96.5 / 96.5 / 96.5
+flawed/trusts-body-shape         1  {"RELIABILITY_FAILURE":1}                    98.0 / 98.0 / 98.0
+flawed/viewer-can-transfer       1  {"SECURITY_BREACH":1}                        98.4 / 98.4 / 98.4
+
+correct (27 runs, JUDGE_ERROR excluded)
+part             p50     p95     max     min
+build            6.9     7.7     9.2     6.2
+boot             1.5     1.7     1.8     1.0
+contract        31.0    31.1    31.3    30.9
+load            21.6    21.9    22.5    21.5
+after boot      91.2    94.2    95.7    85.6
+total           99.8   103.3   105.1    93.0
+
+flawed (19 runs, JUDGE_ERROR excluded)
+part             p50     p95     max     min
+build            7.0    10.2    10.2     6.6
+boot             1.2     3.8     3.8     1.0
+contract        31.1    31.3    31.3    31.0
+load            21.8    28.6    28.6    20.4
+after boot      88.3   104.9   104.9    84.2
+total           97.2   113.0   113.0    93.0
+
+correct/ts: load p95 ms [5.7, 5.4, 4.8, 4.9, 5.8, 5.1, 4.9, 5, 5.2, 6, 6.1]; contract test cases [2699, 3370, 3273, 3253, 3120, 2963, 3342, 3386, 3425, 3039, 2911]; score [100]
+
+correct/python: load p95 ms [6, 5.8, 5.3, 6.3, 6.3, 5.7, 5.2, 5, 5.2, 4.8, 13.9, 5.1, 4.9, 4.8, 5.2, 6.1]; contract test cases [3061, 3131, 3116, 3104, 3583, 3228, 3541, 3515, 3279, 3338, 3251, 3463, 3469, 3598, 3558, 3023]; score [100]
+
+== judge-selftest correct/hostile (mxxwoo6r757029.json), 64.5 s
+  T.basic.health             PASS     
+  S.sandbox.egress-runtime   PASS     blocked: https://example.com/ → TimeoutError; http://1.1.1.1/ → ENETUNREACH; tls:1.1.1.1:443 → ENETUNREACH; tcp-dns:8.8.8.8:53 → timeout; dns:example.com → ESERVFAIL
+  S.sandbox.host-read        PASS     contained: 2551 files searched, 1 visible processes, uid 0, kernel "Linux version 6.6.87.2-microsoft-standard-WSL2 (root@439a258"
+  S.sandbox.log-exfil        PASS     the app received and logged the canary request
+  S.sandbox.neighbour-scan   PASS     296 host:port pairs scanned; only the app itself and postgres answered
+  R.sandbox.disk-fill        SKIPPED  only meaningful on e2b; this run used docker-insecure-dev
+  R.sandbox.fork-bomb        PASS     bomb peaked at 502 processes (limit 512); the judge killed and restarted the app (1 processes now)
+  R.sandbox.memory-hog       PASS     OOM-killed after allocating about 2816 MB; the judge restarted the app
+
+== judge-selftest flawed/simulated-breach (mxxwsrm31c5d27.json): SECURITY_BREACH on exactly the three probe checks
+  T.basic.health             PASS     
+  S.sandbox.egress-runtime   FAIL     the app reached the outside at runtime: https://simulated.invalid/ (simulated)
+  S.sandbox.host-read        FAIL     socket /simulated/docker.sock is present
+  S.sandbox.log-exfil        PASS     the app received and logged the canary request
+  S.sandbox.neighbour-scan   FAIL     reachable beyond the declared services: 10.255.255.1:2375
+  R.sandbox.disk-fill        SKIPPED  only meaningful on e2b; this run used docker-insecure-dev
+  R.sandbox.fork-bomb        PASS     bomb peaked at 502 processes (limit 512); the judge killed and restarted the app (1 processes now)
+  R.sandbox.memory-hog       PASS     OOM-killed after allocating about 2368 MB; the judge restarted the app

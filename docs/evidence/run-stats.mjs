@@ -17,7 +17,7 @@ for (const f of readdirSync(dir)) {
   const rep = r.report;
   if (!rep?.timings?.startedAt || rep.timings.startedAt < cutoff) continue;
   if (rep.problem?.version !== version) continue;
-  if (!/#\d+$/.test(r.label ?? "")) continue; // validate --repeat runs only (skips calibrate)
+  if (!r.label || /^(calibrate|judge)(#\d+)?$/.test(r.label)) continue; // validate runs only (skips calibrate and plain judge)
   runs.push({ file: f, label: r.label, rep });
 }
 runs.sort((a, b) => a.rep.timings.startedAt.localeCompare(b.rep.timings.startedAt));

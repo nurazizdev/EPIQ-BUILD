@@ -51,7 +51,7 @@ Sandbox sizes: target and tester are 2 vCPU / 4 GiB, which costs **$0.000046/s**
 
 Together these could roughly halve pretest cost.
 
-### 2a. Measured in Phase 1 (docker-insecure-dev), 2026-12-19
+### 2a. Measured in Phase 1 (docker-insecure-dev), 2026-12-19 to 2026-12-21
 
 Team Wallet, FULL mode, the 23-check package (before stages 3a and 5a). Source: all 295 runs of that package saved under `.epiq/runs/` with every gate passed and no `JUDGE_ERROR`, some of them run two at a time on one WSL2 machine (10 GB). Earlier development runs with 6 or 9 checks are excluded.
 
@@ -71,7 +71,19 @@ Team Wallet, FULL mode, the 23-check package (before stages 3a and 5a). Source: 
 | All checks | 71–83 s |
 | **Total wall time** | **94–128 s** (flawed references 92–153 s) |
 
-At one run at a time, a 21-reference package takes about 40 minutes per validation round. A 10× validation is about 7 hours, an argument for parallel E2B sandboxes in Phase 2.
+**Final hardened judge, 2026-12-21** (the numbers to use). All 46 validate runs of the final chain, one at a time, laptop on AC power. Source: [evidence/2026-12-21-final-hardened.txt](evidence/2026-12-21-final-hardened.txt).
+
+| Part | Correct (27 runs) p50 / p95 | Flawed (19 runs) p50 / p95 |
+|---|---|---|
+| Build (Docker's layer cache warm) | 6.9 s / 7.7 s | 7.0 s / 10.2 s |
+| Boot | 1.5 s / 1.7 s | 1.2 s / 3.8 s |
+| `C.contract.openapi` | 31.0 s / 31.1 s | 31.1 s / 31.3 s |
+| `P.load.mixed` | 21.6 s / 21.9 s | 21.8 s / 28.6 s |
+| **Total wall time** | **99.8 s / 103.3 s** (max 105.1 s) | **97.2 s / 113.0 s** |
+
+On battery the same runs take 120–143 s, and the laptop's lid must stay open: Modern Standby suspends WSL, and the judge then reports `JUDGE_ERROR` rather than a verdict.
+
+At one run at a time, a 21-reference package takes about 35 minutes per validation round. A 10× validation is about 6 hours, an argument for parallel E2B sandboxes in Phase 2.
 
 **E2B projection (not yet measured).** Assume both sandboxes live about 2.5 minutes **for the 23-check judge, or about 3.5 minutes with stages 3a and 5a (≈ $0.02 per run)**. That allows for cold sandbox starts and pulls through the build allowlist instead of a local mirror. Two sandboxes at 2 vCPU / 4 GiB then cost **about $0.014 per run**. The §2 table assumes ~$0.067 because it includes DAST and static analysis, which Phase 1 doesn't run yet. The E2B spike (`spikes/e2b`) measures the real cold-start and build times; this section gets replaced with measured E2B numbers once it runs.
 
